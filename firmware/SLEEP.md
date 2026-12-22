@@ -110,6 +110,38 @@ so the hardware supports it. Findings are from the vendor binaries (`dev_app`, `
      often and wakes the processor on a packet matching a stored pattern. `dev_mcu_test
      --set_keepalive [ip]` configures it.
 
+### The chip's own power tiers (it sleeps without waking the processor)
+The Wi-Fi chip light-sleeps on its own, independently of the main processor:
+- `go to light sleep` / `hal_lpc_set light sleep type`: the chip halts its own CPU between tasks while
+  the radio stays associated to the access point.
+- DTIM-based Wi-Fi power save (`HI_PDT_STANDBY_SetDtim`, `set wifi dtim %dms`): it wakes briefly on the
+  AP's beacon every DTIM period to check for buffered traffic, then sleeps again.
+- A keep-alive timer (`ka_interval` / `intervalS`, floored at 10 s): on its own schedule it wakes just
+  long enough to send a small packet to the server ("call home"), then sleeps. None of this powers on
+  the processor.
+
+It powers the processor on **only** when: it receives a packet matching a stored wake pattern
+(`KEEPALIVE_CheckMatchWakeupPacket`, `WakeupFilter`); the keep-alive or WebSocket fails too many times
+(`keepalive failed cnt more %d, need to wakeup soc`); or a hardware event fires (PIR, USB, button, RTC
+timer). There is an explicit do-nothing path too: `wakeupReason:%d, no need to power on soc` — the chip
+services the radio and goes back to sleep without touching the processor. The vendor pushes the whole
+policy in one struct: `mInterval, retryCount, retryInterval, dtim, mPort, mAddr, mWakeupPattern,
+mKeepAlivePattern` — server address/port, DTIM, keep-alive interval, the packet it sends to call home,
+and the packet that wakes the processor.
+
+So there are two sleep regimes, and they differ a lot in power:
+- **Associated + keep-alive:** radio stays on the network, chip light-sleeps and periodically calls
+  home, processor off. Supports remote wake. Costs more than radio-off.
+- **Deep / ultra-deep sleep:** radio off entirely; only PIR, USB, button or the RTC timer can wake it.
+  Lowest power, but no network presence, so no remote wake.
+
+Our current sleep (`system_state 0`) uses the deeper mode: processor fully off, radio idling until our
+timer or PIR fires (it still answered some pings early in a sleep, so it stays associated a while, but
+we run no keep-alive loop, so it is not actively calling home or watching for a wake pattern). Remote
+wake via the keep-alive regime is therefore a middle power tier — above radio-off, far below
+processor-up. How much it actually draws is unmeasured; the battery trial decides whether keeping the
+radio associated all day is affordable on solar. (All from firmware strings, not measured current.)
+
 ### The destination is configurable (no DNS trick or cert forgery needed)
 `dev_app` pushes the chip a config (`mcuctrl_set_websocket_info` -> `signal.addx.mcu.set.websocket.info`
 -> the chip), saved at `/config/websocket_info.json`. Its fields: `signalServer` (hostname, for the
