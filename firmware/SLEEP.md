@@ -91,6 +91,62 @@ each snapshot. Test 5 proved it.
 - Two timer check-ins followed on schedule, each awake about 7.4 s.
 - The bottom 20 or so rows of the photo are smeared. Cosmetic, cause unknown.
 
+## Remote wake-up for live view (research only, 2026-12-22; camera untouched)
+
+The goal: wake a sleeping camera on demand (someone taps "watch live") without waiting for the next
+timer check-in. The Wi-Fi chip stays powered during sleep and can power the main processor back up,
+so the hardware supports it. Findings are from the vendor binaries (`dev_app`, `dev_mcu_test`,
+`dev_mcu_daemon`) and the Wi-Fi chip's own firmware.
+
+### The Wi-Fi chip
+- It is an `aiw4211l`, a Hi3861L-type chip (RISC-V, LiteOS). Its firmware is in the OTA bundle at
+  `dec/upgrade/batcam_mcu.bin`: a plain LZMA stream (no encryption), header size matches the unpacked
+  908,800 bytes. The vendor built it from the chip maker's reference design
+  (`sdk/hi3861l/reference/battery_ipcam`), so it is a customised stock app, not something bespoke.
+- During sleep the chip can wake the processor two ways, both already in its firmware:
+  1. **Long-term link:** the chip keeps a TLS WebSocket open to the cloud, signs in, and waits for a
+     `WAKE_UP` message (which can carry a WebRTC request). This is a live-view wake.
+  2. **Keep-alive filter:** a lighter plain-TCP connection; the chip sends a small keep-alive every so
+     often and wakes the processor on a packet matching a stored pattern. `dev_mcu_test
+     --set_keepalive [ip]` configures it.
+
+### The destination is configurable (no DNS trick or cert forgery needed)
+`dev_app` pushes the chip a config (`mcuctrl_set_websocket_info` -> `signal.addx.mcu.set.websocket.info`
+-> the chip), saved at `/config/websocket_info.json`. Its fields: `signalServer` (hostname, for the
+TLS name check), **`signalServerIpAddress`** (a raw IP), `websocketPath`, **`cACertificate`** (the CA
+the chip trusts for this link), `accessToken`, and `verify_peer`. Because the chip takes a raw IP and
+a config-supplied CA, we would point it at our own server with our own CA and token — no need to
+override DNS or impersonate `ap.addx.live`. (The chip does verify the hostname against the cert's
+subjectAltName and uses that CA, so a bare DNS redirect to a server without a valid cert would fail
+unless `verify_peer` were off — but that path only matters if we kept the vendor stack, which we do
+not.)
+
+### The protocol is JSON over WebSocket, not MQTT
+`dev_app` has a full Paho MQTT client (`paho.mqtt.c-1.3.8`), and even a `Sec-WebSocket-Protocol: mqtt`
+header, so MQTT-over-WebSocket was available to them. But the live sleep/wake channel on the chip is a
+custom JSON-over-WebSocket protocol that **replaces** MQTT — the sign-in message carries
+`"isWsReplaceMqtt":true`. Its messages: `AUTH` (with accessToken, clientType "camera"), `KEEP_ALIVE`,
+`KEEP_NORMAL`, `STATUS_CHANGE`, `REPORT_EVENT`, `WAKE_UP`, `TRANSMIT`, `SDP_OFFER`. An older design
+sent wake-up setup over MQTT (leftover `mqtt_wow_request`/`mqtt_wow_sleep` modules); the current path
+does not. So if we drove this link ourselves we would implement a handful of JSON messages on the
+Worker, not an MQTT broker. (Inferred from strings, not from captured traffic.)
+
+### What still blocks it, and the real cost
+- **We do not run `dev_app`.** Something has to write that config into the chip and start the link.
+  The vendor does it through the MCU daemon over its local socket (`/tmp/ws_socket`,
+  `signal.addx.mcu.set.websocket.info`); that message format is only partly mapped.
+- **An open link defeats the battery saving** sleep exists for. The keep-alive filter is lighter but
+  still keeps the radio associated and polling. For a solar feeder, a self-scheduled check-in (wake,
+  look for a "watch" request, sleep) is probably the better design than an always-open socket; decide
+  after the battery-drain trial.
+
+### Our own chip firmware?
+Technically plausible — the Hi3861L SDK and toolchain are public, and this is a stock reference app.
+Advised against: the chip firmware is in flash (unlike the processor's RAM rootfs), so a bad flash can
+brick the chip and the whole camera, perhaps unrecoverably without hardware tools; and we would be
+rebuilding working radio/power firmware for no gain. Everything we want is already in the chip and
+reachable via the MCU daemon. Revisit only if we hit a wall that only new chip firmware can solve.
+
 ## Open questions, in test order
 1. Do small birds trigger the PIR wake?
 2. Does all this work on battery, without USB?
