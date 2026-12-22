@@ -1,0 +1,44 @@
+{
+  // Birdcam cloud — one Worker, two route groups (ingest / client API). Species ID runs
+  // INLINE inside POST /v1/events/:id/complete (no Queues — stays on the free Workers plan).
+  // See ../cloud/SPEC.md and ../INTERFACES.md.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "birdcam-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  "vars": {
+    "SCHEMA_VERSION": "1",
+    "ID_BACKEND": "haiku", // haiku | local
+    "CONF_THRESHOLD": "0.60",
+    "AI_MODEL": "claude-haiku-5-5",
+    "GATE_MODEL": "@cf/microsoft/resnet-50",
+    "LOCAL_ID_URL": "", // set when ID_BACKEND=local
+    "RARE_SPECIES": "" // comma-separated speciesId slugs flagged "rare"
+  },
+
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "birdcam" }
+  ],
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "birdcam",
+      "database_id": "5e2be544-df03-4382-be02-481e4594450e",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "kv_namespaces": [
+    { "binding": "TOKENS", "id": "b6c6864889f1407fb0a29f604a3fb1b9" },
+    { "binding": "STATE", "id": "c3f6c42a424948b494497e6f2d601f6e" }
+  ],
+
+  "ai": { "binding": "AI" }
+
+  // Secrets (not here): ANTHROPIC_API_KEY  ->  wrangler secret put ANTHROPIC_API_KEY
+  // Optional: enable Cloudflare Images and add an "images" binding for real thumbnail/downsize.
+}

@@ -1,0 +1,43 @@
+#!/bin/sh
+# ble-off — best-effort: ensure the BLE chip is not advertising.
+#
+# ARCHITECTURE: BLE on this board is a SEPARATE chip on an I2C bus
+# (ble_scl_pin/ble_sda_pin), with ble_int_pin + ble_rst_pin, driven ENTIRELY by
+# the stock dev_app via /sys/class/gpio. There is NO MCU command for BLE.
+# Because our image removes dev_app, the chip is never initialized or told to
+# advertise — so BLE should ALREADY be silent. This script is insurance: it
+# holds the chip in hardware RESET.
+#
+# The reset GPIO number is board-specific. dev_app reads it from the on-device
+# config (/config/hardware.ini, key `ble_rst_pin`). We read it the same way, so
+# there is no hard-coded guess. Reset is usually active-LOW (drive 0 = held in
+# reset); if BLE still advertises, re-run with BLE_RST_LEVEL=1.
+#
+# Verify on the bench with a phone BLE scanner (e.g. nRF Connect): the camera
+# should NOT appear advertising.
+log() { echo "[ble-off] $*"; }
+
+# 1) resolve the reset pin: explicit override, else /config/hardware.ini
+PIN="${BLE_RST_PIN:-}"
+if [ -z "$PIN" ] && [ -f /config/hardware.ini ]; then
+    PIN=$(grep -aiE '^[[:space:]]*ble_rst_pin' /config/hardware.ini 2>/dev/null | grep -aoE '[0-9]+' | head -1)
+    [ -n "$PIN" ] && log "ble_rst_pin=$PIN (from /config/hardware.ini)"
+fi
+if [ -z "$PIN" ]; then
+    log "reset pin not found; dev_app is gone so BLE should be silent already."
+    log "to force a reset-hold, set BLE_RST_PIN=<n> (find it in /config/hardware.ini)."
+    return 0 2>/dev/null || exit 0
+fi
+
+# 2) drive the pin to the reset-asserted level (default active-low)
+LEVEL="${BLE_RST_LEVEL:-0}"
+G="/sys/class/gpio/gpio$PIN"
+[ -d "$G" ] || echo "$PIN" > /sys/class/gpio/export 2>/dev/null
+if [ ! -d "$G" ]; then log "could not export gpio$PIN — skipping"; return 0 2>/dev/null || exit 0; fi
+echo out > "$G/direction" 2>/dev/null
+if echo "$LEVEL" > "$G/value" 2>/dev/null; then
+    log "BLE chip held in reset (gpio$PIN=$LEVEL)"
+else
+    log "could not drive gpio$PIN"
+fi
+return 0 2>/dev/null || exit 0

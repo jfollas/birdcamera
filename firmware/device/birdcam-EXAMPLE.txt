@@ -1,0 +1,33 @@
+# Break-glass settings for the bird camera.
+#
+# 1. Copy this file and name the copy birdcam.txt (top level of the SD card).
+# 2. Remove the # from the settings you want to change. Leave the rest alone.
+# 3. Put the card in the camera and restart it.
+#
+# The camera applies the settings, then DELETES birdcam.txt because it holds passwords.
+# Put the card back in a computer and open birdcam-status.txt to see what happened.
+# If the new Wi-Fi does not work, the camera goes back to the previous one.
+
+#wifi_ssid = NetworkName
+#wifi_pass = NetworkPassword
+
+# Optional second network, tried when the first is not available
+#wifi_ssid_2 = OtherNetwork
+#wifi_pass_2 = OtherPassword
+
+# Cloud. If cloud_url changes, token must be given too.
+#cloud_url = https://example.workers.dev
+#token     = bc_...
+#device_id = feeder-01
+
+# Motion sensor: on takes a photo when something warm moves
+#pir = on
+#pir_cooldown_s = 30
+
+# Sleep between visits to save the battery. Motion only wakes it for photos if pir is on.
+#sleep = on
+# Wake at least this often to check in, in seconds
+#checkin_s = 3600
+
+# Forget ALL saved settings first, including Wi-Fi and token
+#reset = yes

@@ -1,0 +1,191 @@
+# Shared Interface Contract
+
+This is the **single source of truth** for how `firmware/`, `cloud/`, and `client/`
+communicate. Change it here first, then update the components. Versioned so that an older
+camera and a newer cloud can detect a mismatch.
+
+**Contract version:** `1` (send as `schemaVersion` everywhere).
+
+---
+
+## 1. Identifiers
+
+| Field | Format | Example | Source of truth |
+|---|---|---|---|
+| `deviceId` | opaque string, stable per camera | `feeder-01` | assigned at provisioning |
+| `eventId` | `evt_` + ULID (sortable, time-ordered) | `evt_01JF...` | firmware |
+| `clipId` / `stillId` | `eventId` + suffix | `evt_01JF..._clip` | firmware |
+| `speciesId` | lowercase slug | `northern_cardinal` | cloud (from ID step) |
+
+ULID is preferred over UUID so IDs sort by time and double as a cursor.
+
+---
+
+## 2. Event JSON (firmware → cloud)
+
+Posted by the camera's upload agent to `POST /v1/events`. The media (keyframe, clip) are
+uploaded separately (see §4) and referenced here by key.
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "eventId": "evt_01JF8Z9Q2X7K3M4N5P6R7S8T9V",
+  "deviceId": "feeder-01",
+  "startedAt": "2026-12-21T14:03:11.820Z",   // ISO-8601 UTC, event start (incl. pre-roll)
+  "endedAt":   "2026-12-21T14:03:19.400Z",
+  "durationMs": 7580,
+  "trigger": "motion_zone",                    // motion_zone | pir | manual | schedule
+  "zone": "perch",                             // optional named detection zone
+  "keyframe": {                                // the still sent to the AI
+    "key": "feeder-01/2026/12/21/evt_01JF.../still.jpg",
+    "w": 1536, "h": 1536, "bytes": 184320,
+    "sharpness": 0.81                          // 0..1, firmware's focus metric for frame pick
+  },
+  "clip": {
+    "key": "feeder-01/2026/12/21/evt_01JF.../clip.mp4",
+    "w": 2304, "h": 1296, "bytes": 4194304,
+    "codec": "h264", "fps": 15, "preRollMs": 2000
+  },
+  "audio": { "present": true, "key": "feeder-01/.../audio.aac" },  // optional, phase 5
+  "device": {                                  // lightweight telemetry (OURS, stays private)
+    "battery": 0.86, "batteryMv": 3950, "charging": true, "rssi": -58, "uptimeS": 1234,
+    "fwVersion": "bc-fw-0.3.1", "tempC": 7.2
+  }
+}
+```
+
+Rules:
+- Timestamps are **UTC ISO-8601**. The client localizes.
+- The camera assigns `eventId` and all media keys; the cloud never renames them.
+- Unknown fields must be ignored by the receiver (forward-compatible).
+
+---
+
+## 3. Visit record (cloud → client)
+
+Stored in D1 and returned by the API. It is the **event JSON enriched** with the ID result.
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "eventId": "evt_01JF...",
+  "deviceId": "feeder-01",
+  "startedAt": "2026-12-21T14:03:11.820Z",
+  "durationMs": 7580,
+  "media": {
+    "stillUrl": "https://.../still.jpg",       // short-lived signed URL or via Access
+    "clipUrl":  "https://.../clip.mp4",
+    "thumbUrl": "https://.../thumb.jpg"         // cloud-generated small thumb
+  },
+  "id": {
+    "status": "identified",                     // pending | identified | no_bird | unknown | error
+    "species": [                                // ranked, best first
+      { "speciesId": "northern_cardinal",
+        "commonName": "Northern Cardinal",
+        "sciName": "Cardinalis cardinalis",
+        "confidence": 0.94 }
+    ],
+    "source": "haiku-5-5",                       // workers-ai | haiku-5-5 | local-classifier | birdnet
+    "notes": "male, on left perch",             // optional free text from the multimodal pass
+    "idedAt": "2026-12-21T14:03:24.100Z"
+  },
+  "flags": { "firstOfSpecies": false, "rare": false }
+}
+```
+
+`id.status`:
+- `pending` — accepted, ID not run yet
+- `no_bird` — the Workers AI gate found no bird (clip kept but not species-labeled)
+- `identified` — at least one species above threshold
+- `unknown` — bird present but below confidence threshold
+- `error` — ID step failed (retryable)
+
+---
+
+## 4. REST API (cloud, consumed by firmware + client)
+
+Base path `/v1`. All responses JSON. Auth in §5.
+
+### Firmware-facing (device token)
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/events` | submit an event JSON (§2); returns upload targets for its media |
+| `PUT`  | `/v1/upload/{key}` | (or presigned R2 URL) upload a media object |
+| `POST` | `/v1/events/{eventId}/complete` | signal all media uploaded; triggers ID pipeline |
+| `GET`  | `/v1/config` | device pulls its own config (zones, schedule, thresholds) |
+| `POST` | `/v1/heartbeat` | liveness + telemetry (battery, rssi) |
+
+`POST /v1/events` response:
+```jsonc
+{ "eventId": "evt_...",
+  "uploads": {                 // presigned PUTs, or relative paths to PUT via the Worker
+    "keyframe": { "method": "PUT", "url": "https://.../still.jpg?sig=..." },
+    "clip":     { "method": "PUT", "url": "https://.../clip.mp4?sig=..." }
+  },
+  "ttlSeconds": 900 }
+```
+
+### Client-facing (user session via Access)
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/events?cursor=&limit=&species=&from=&to=` | paged visit list (newest first) |
+| `GET` | `/v1/events/{eventId}` | one visit record (§3) |
+| `GET` | `/v1/species` | life-list: every species seen + counts + first/last seen |
+| `GET` | `/v1/stats?range=day|week|season` | aggregates for charts (by hour, by species) |
+| `GET` | `/v1/live` | returns the current live-view endpoint (WebRTC/HLS via Tunnel) |
+| `POST`| `/v1/events/{eventId}/label` | user correction of a species (feeds future tuning) |
+| `GET` | `/v1/devices` | camera list + last heartbeat/battery |
+
+Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
+
+---
+
+## 5. Auth
+
+- **Device → cloud:** a long-lived **bearer token** per camera (`Authorization: Bearer
+  <device-token>`), scoped to that `deviceId`. Rotatable. Stored on-device in `/config`
+  (persisted, not world-readable). The device never holds user credentials.
+- **User → cloud/client:** **Cloudflare Access** (email OTP or IdP) in front of the client
+  app and all client-facing API routes. No passwords stored by us.
+- **Media URLs:** either short-lived signed R2 URLs (preferred) or proxied through the
+  Worker behind Access. Never public-by-default.
+
+---
+
+## 6. R2 storage layout
+
+```
+r2://birdcam/
+  {deviceId}/{YYYY}/{MM}/{DD}/{eventId}/
+      still.jpg          # full keyframe (what the AI sees, downsized server-side if needed)
+      clip.mp4           # event clip with pre-roll
+      thumb.jpg          # cloud-generated, for gallery grids
+      audio.aac          # optional (phase 5)
+```
+
+- **Lifecycle:** default object expiry 30 days (R2 lifecycle rule). Exceptions pinned by a
+  `keep` tag: `firstOfSpecies`, user-favorited, rare visitors.
+- **Class A ops** (writes) are the scarce free-tier resource — one event = ~3 writes; stays
+  well under 1M/month at feeder scale.
+
+---
+
+## 7. Species identification contract (cloud internal)
+
+The ID step is pluggable; whatever runs must return the `id` block of §3. Order of
+preference, each falling through on low confidence:
+1. **Workers AI** generic gate → `no_bird` short-circuit (free).
+2. **Local classifier** or **Haiku 5.5** → ranked species + confidence.
+3. **Haiku 5.5** multimodal pass may add `notes` (free-text scene description).
+
+**Confidence threshold** (config, default `0.60`): below it, `status = unknown`.
+**Keyframe sent to a model** is downsized to a long edge ≤ ~768 px to control token cost.
+
+---
+
+## 8. Versioning & compatibility
+
+- Every payload carries `schemaVersion`. A receiver rejects a **higher major** it does not
+  understand with HTTP 409 and a `{ "error": "schema_too_new", "supported": 1 }` body.
+- Additive fields do **not** bump the version; removals/renames do.
+- The device learns the cloud's supported version from `GET /v1/config`.

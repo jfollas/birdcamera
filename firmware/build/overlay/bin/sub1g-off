@@ -1,0 +1,35 @@
+#!/bin/sh
+# sub1g-off — silence the sub-1GHz chime transmitter (HopeRF CMT2119A).
+#
+# ARCHITECTURE: a TX-ONLY sub-1GHz chip, bit-banged over GPIO via the
+# cmt2119a_send.ko driver (char dev /dev/cmt2119a). It is loaded and keyed by
+# *sdkencode* (which we keep running), NOT by dev_app. The CMT2119A emits RF
+# only while actively SENDING a burst — and a burst is only sent on a
+# doorbell/chime "ring" event, orchestrated via the MCU wakeup type + the stock
+# app. A bird camera has no doorbell button and our image has no dev_app, so no
+# ring event is ever generated: the radio sits idle (no carrier). This script
+# removes the TX driver outright as belt-and-suspenders.
+log() { echo "[sub1g-off] $*"; }
+
+# Unload the TX driver if present. This frees its GPIOs and guarantees nothing
+# can key the transmitter. sdkencode init-loads it once; by the time the
+# launcher runs it is usually idle (not holding /dev/cmt2119a open), so rmmod
+# succeeds. If it's busy, it can only be mid-send — which won't happen here.
+if lsmod 2>/dev/null | grep -q '^cmt2119a_send '; then
+    i=0
+    while lsmod 2>/dev/null | grep -q '^cmt2119a_send '; do
+        rmmod cmt2119a_send 2>/dev/null && { log "rmmod cmt2119a_send ok — chime TX driver removed"; break; }
+        i=$((i+1)); [ "$i" -ge 5 ] && { log "cmt2119a_send busy; left loaded (no ring event can fire anyway)"; break; }
+        sleep 1
+    done
+else
+    log "cmt2119a_send not loaded — chime TX driver absent, nothing to do"
+fi
+
+# PERMANENT GATE (manual, on the bench): sdkencode decides whether to init the
+# radio from `sub1g_enable` in /config/codec_profile.json (read at boot). To
+# stop it ever touching the radio, set that key to 0 and reboot. We do NOT
+# auto-edit that file — it also carries the video-codec config, and a bad edit
+# would break encoding. Verify the JSON by hand first, e.g.:
+#     grep -o '"sub1g_enable"[^,}]*' /config/codec_profile.json
+return 0 2>/dev/null || exit 0

@@ -1,0 +1,223 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"birdcam-agent/mcu"
+)
+
+// Sleep mode (firmware/SLEEP.md). Sleeping cuts the processor's power; motion, a timer, the button
+// or USB boots it again. The agent decides when, then exits with sleepExit so that boot.sh can
+// unmount the card, set the timer and send the command.
+
+const (
+	sleepExit = 42
+	// offlineWait is how long to stay up without getting anything done, such as with no Wi-Fi.
+	offlineWait = 60 * time.Second
+
+	wakeMotion = "0" // vendor wake reasons, from /tmp/wakeup_type
+	wakeTimer  = "6"
+)
+
+var (
+	wakeReasonFile = "/tmp/wakeup_type"
+	wakeDoneFile   = "/tmp/birdcam.wake-handled"
+	sleepFile      = "/tmp/birdcam.sleep" // seconds until the check-in, for boot.sh
+	stayAwakeFile  = "/tmp/birdcam.stay-awake"
+	procNetTCP     = "/proc/net/tcp"
+)
+
+type Sleeper struct {
+	cfg    *Config
+	spool  *Spool
+	reason string
+	fresh  bool // this is the agent's first start since the camera woke
+
+	// capture is held while a photo is taken, and for good once the agent decides to sleep.
+	capture sync.Mutex
+
+	mu        sync.Mutex
+	active    time.Duration // uptime when something last got done
+	photoAt   time.Duration // uptime of the first photo
+	onlineAt  time.Duration
+	photos    int
+	checkedIn bool
+}
+
+func NewSleeper(cfg *Config, spool *Spool) *Sleeper {
+	b, _ := os.ReadFile(wakeReasonFile)
+	z := &Sleeper{cfg: cfg, spool: spool, reason: strings.TrimSpace(string(b)), active: uptime()}
+	if _, err := os.Stat(wakeDoneFile); os.IsNotExist(err) {
+		z.fresh = true
+		_ = os.WriteFile(wakeDoneFile, nil, 0o600)
+	}
+	return z
+}
+
+// Active notes progress, which postpones giving up on the network.
+func (z *Sleeper) Active() {
+	z.mu.Lock()
+	z.active = uptime()
+	z.mu.Unlock()
+}
+
+// CheckedIn notes that the cloud has heard from the camera since it woke.
+func (z *Sleeper) CheckedIn() {
+	z.mu.Lock()
+	z.active, z.checkedIn = uptime(), true
+	if z.onlineAt == 0 {
+		z.onlineAt = z.active
+	}
+	z.mu.Unlock()
+}
+
+// Capture runs f, which takes a photo, so that the camera cannot fall asleep during it.
+func (z *Sleeper) Capture(f func() error) error {
+	z.capture.Lock()
+	defer z.capture.Unlock()
+	if err := f(); err != nil {
+		return err
+	}
+	z.mu.Lock()
+	z.active = uptime()
+	if z.photos++; z.photos == 1 {
+		z.photoAt = z.active
+	}
+	z.mu.Unlock()
+	z.savePhotoTime(time.Now())
+	return nil
+}
+
+// WantsWakePhoto reports whether motion woke the camera and that visit still needs its photo.
+func (z *Sleeper) WantsWakePhoto() bool {
+	if !z.cfg.Sleep || !z.cfg.PIR || !z.fresh || z.reason != wakeMotion {
+		return false
+	}
+	if ago, ok := z.sincePhoto(time.Now()); ok && ago < time.Duration(z.cfg.PIRCooldownS)*time.Second {
+		log.Printf("motion %s after the last photo; skipped (pir_cooldown_s)", ago.Round(time.Second))
+		return false
+	}
+	return true
+}
+
+// The time of the last photo is kept on the card, as the cooldown has to outlive a sleep.
+func (z *Sleeper) photoTimePath() string {
+	return filepath.Join(filepath.Dir(z.cfg.SpoolDir), "last-photo")
+}
+
+func (z *Sleeper) savePhotoTime(now time.Time) {
+	if z.cfg.Sleep && clockSet(now) {
+		_ = writeFileSync(z.photoTimePath(), []byte(now.UTC().Format(time.RFC3339)))
+	}
+}
+
+func (z *Sleeper) sincePhoto(now time.Time) (time.Duration, bool) {
+	b, _ := os.ReadFile(z.photoTimePath())
+	t, err := time.Parse(time.RFC3339, string(b))
+	if err != nil || !clockSet(now) || now.Before(t) {
+		return 0, false
+	}
+	return now.Sub(t), true
+}
+
+// shouldSleep decides from the current state. Call it with capture held.
+func (z *Sleeper) shouldSleep(up time.Duration, pending int) bool {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if z.reason != wakeMotion && z.reason != wakeTimer {
+		// Power-on, button, USB or unknown: someone may want to connect.
+		if up < time.Duration(z.cfg.AwakeS)*time.Second {
+			return false
+		}
+	}
+	if z.checkedIn && pending == 0 {
+		return true
+	}
+	return up-z.active >= offlineWait
+}
+
+// Run puts the camera to sleep once there is nothing left to do. It returns only if sleep is off.
+func (z *Sleeper) Run() {
+	if !z.cfg.Sleep {
+		return
+	}
+	for ; ; time.Sleep(500 * time.Millisecond) {
+		if held() {
+			z.Active()
+			continue
+		}
+		if !z.capture.TryLock() {
+			continue // taking a photo
+		}
+		if up := uptime(); z.shouldSleep(up, len(z.spool.pending())) {
+			z.sleep(up)
+		}
+		z.capture.Unlock()
+	}
+}
+
+// held reports whether someone is connected over SSH or telnet, or asked the camera to stay up.
+func held() bool {
+	if _, err := os.Stat(stayAwakeFile); err == nil {
+		return true
+	}
+	b, _ := os.ReadFile(procNetTCP)
+	return remoteShell(string(b))
+}
+
+func remoteShell(table string) bool {
+	for _, line := range strings.Split(table, "\n") {
+		f := strings.Fields(line)
+		if len(f) > 3 && f[3] == "01" && (strings.HasSuffix(f[1], ":0016") || strings.HasSuffix(f[1], ":0017")) {
+			return true
+		}
+	}
+	return false
+}
+
+func (z *Sleeper) sleep(up time.Duration) {
+	if z.cfg.PIR {
+		if err := mcu.EnsurePIR(z.cfg.PIRSensitivity); err != nil {
+			log.Printf("sleep: motion sensor: %v", err) // the timer still wakes the camera
+		}
+	}
+	if now := time.Now(); clockSet(now) {
+		if err := mcu.SetTime(now); err != nil {
+			log.Printf("sleep: clock: %v", err)
+		}
+	}
+	z.logWake(up)
+	if err := os.WriteFile(sleepFile, []byte(fmt.Sprintln(z.cfg.CheckinS)), 0o600); err != nil {
+		log.Printf("sleep: %v", err)
+		return
+	}
+	log.Printf("sleeping; check-in in %ds", z.cfg.CheckinS)
+	exit(sleepExit)
+}
+
+var exit = os.Exit
+
+// logWake keeps one line per wake on the card, for working out what drains the battery.
+func (z *Sleeper) logWake(up time.Duration) {
+	path := filepath.Join(filepath.Dir(z.cfg.SpoolDir), "wakes.csv")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() == 0 {
+		fmt.Fprintln(f, "slept_utc,wake_reason,first_photo_s,online_s,awake_s,photos,waiting,battery_mv")
+	}
+	t := readTelemetry(z.cfg)
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	fmt.Fprintf(f, "%s,%s,%.1f,%.1f,%.1f,%d,%d,%d\n", time.Now().UTC().Format(time.RFC3339), z.reason,
+		z.photoAt.Seconds(), z.onlineAt.Seconds(), up.Seconds(), z.photos, len(z.spool.pending()), t.BatteryMv)
+	_ = f.Sync()
+}

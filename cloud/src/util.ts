@@ -1,0 +1,42 @@
+export function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...headers },
+  });
+}
+
+export function err(code: string, status = 400, extra: Record<string, unknown> = {}): Response {
+  return json({ error: code, ...extra }, status);
+}
+
+export class HttpError extends Error {
+  constructor(public status: number, public code: string, public extra: Record<string, unknown> = {}) {
+    super(code);
+  }
+  toResponse(): Response {
+    return err(this.code, this.status, this.extra);
+  }
+}
+
+/** Minimal path matcher: pattern like "/v1/events/:id/complete" -> params or null. */
+export function match(pattern: string, path: string): Record<string, string> | null {
+  const pp = pattern.split("/").filter(Boolean);
+  const xp = path.split("/").filter(Boolean);
+  if (pp.length !== xp.length) return null;
+  const out: Record<string, string> = {};
+  for (let i = 0; i < pp.length; i++) {
+    if (pp[i].startsWith(":")) out[pp[i].slice(1)] = decodeURIComponent(xp[i]);
+    else if (pp[i] !== xp[i]) return null;
+  }
+  return out;
+}
+
+/** Wildcard matcher: "/v1/upload/*rest" captures the remaining path (with slashes). */
+export function matchRest(prefix: string, path: string): string | null {
+  if (!path.startsWith(prefix)) return null;
+  return decodeURIComponent(path.slice(prefix.length));
+}
+
+export function nowIso(): string {
+  return new Date().toISOString();
+}

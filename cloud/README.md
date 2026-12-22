@@ -1,0 +1,80 @@
+# birdcam-cloud
+
+Cloudflare Worker that ingests camera events, stores media in R2, identifies the bird
+(Workers AI gate → Haiku 5.5 or a local classifier), keeps a visit log in D1, and serves the
+client API. One Worker, two route groups (see `../cloud/SPEC.md`, contract `../INTERFACES.md`).
+
+**Species ID runs INLINE** inside `POST /v1/events/:id/complete` — no Cloudflare Queues, so the
+whole stack runs on the **free Workers plan**. Trade-off: `complete` waits for the ID (~1–2 s)
+and there is no automatic retry (an ID error marks the visit `failed`; the media is safe in R2).
+To decouple ID later, either upgrade to Workers Paid + Queues, or add a free Cron Trigger that
+re-runs ID over `status IN ('queued','failed')` rows.
+
+## Deployed resources
+- **URL**: `https://birdcam-cloud.<your-subdomain>.workers.dev`  (health: `GET /v1/health`)
+- R2 `birdcam` · D1 `birdcam` (`5e2be544-df03-4382-be02-481e4594450e`)
+- KV `TOKENS` (`b6c6864889f1407fb0a29f604a3fb1b9`) · KV `STATE` (`c3f6c42a424948b494497e6f2d601f6e`)
+- Workers AI binding `AI`
+- A `feeder-01` device token is registered in TOKENS KV (held locally, not in this repo).
+
+## Layout
+```
+wrangler.jsonc        bindings (R2/D1/KV/AI), vars
+migrations/0001_init.sql   D1 schema
+src/index.ts          entry: fetch router (no queue consumer — ID is inline)
+src/ingest.ts         device routes: /v1/events, /v1/upload, /v1/complete (runs ID), /v1/config, /v1/heartbeat
+src/api.ts            client routes (behind Access): events, species, stats, devices, media, live
+src/id.ts             processJob(): Workers AI gate + Haiku/local species ID (called inline from /complete)
+src/storage.ts        R2 thumb/downsize (TODO: Cloudflare Images for real resizing)
+src/auth.ts           device bearer token (KV) + Access user
+```
+
+## Reprovision from scratch (if ever needed)
+```bash
+cd cloud
+npm install
+npx wrangler login            # authorize your Cloudflare account
+
+# Create resources (copy the printed ids into wrangler.jsonc):
+npx wrangler r2 bucket create birdcam
+npx wrangler d1 create birdcam
+npx wrangler kv namespace create TOKENS
+npx wrangler kv namespace create STATE
+# (no Queues — free plan; ID is inline)
+
+npm run migrate:remote                     # apply D1 schema
+npx wrangler secret put ANTHROPIC_API_KEY  # Haiku backend secret
+npm run deploy
+```
+
+## Register a device token
+The camera authenticates with a bearer token mapped to its `deviceId` in the TOKENS KV.
+Note: on wrangler 3.x use `--namespace-id` (the `--binding` form can misparse), and KV writes
+go to remote by default (no `--remote` flag):
+```bash
+TOKEN="bc_$(openssl rand -hex 24)"
+npx wrangler kv key put --namespace-id b6c6864889f1407fb0a29f604a3fb1b9 "$TOKEN" "feeder-01"
+echo "device token: $TOKEN"     # put this in the camera's /config/birdcam-agent.conf
+```
+
+## R2 lifecycle (30-day expiry, INTERFACES §6)
+Set a lifecycle rule on the `birdcam` bucket to expire objects after 30 days; pin keepers by
+copying them under a `keep/` prefix or tagging (see SPEC §6). Configure in the dashboard or:
+```bash
+npx wrangler r2 bucket lifecycle add birdcam --expire-days 30   # verify exact flag for your wrangler
+```
+
+## Notes / TODO
+- **Images**: `src/storage.ts` currently passthrough-copies the thumbnail and sends the full
+  still to Haiku. Enable Cloudflare Images + an `images` binding to resize (thumb ~320px,
+  model input ≤768px) and cut token cost.
+- **Access**: client routes trust `Cf-Access-Authenticated-User-Email`; they must be reachable
+  only through an Access-protected hostname. Harden later by verifying the Access JWT.
+- **Live**: `/v1/live` reads `STATE live:<device>`; wire the cloudflared Tunnel endpoint there.
+- Uploads go **through the Worker** (`PUT /v1/upload/{key}`, authed) rather than presigned R2
+  URLs — simpler and keeps media private. Switch to presigned later if upload volume grows.
+- **Gate tuning**: the resnet-50 gate (`src/id.ts` `birdLikely`) is loose and passed a blank
+  96×96 test frame as bird-like. Fine for now (Haiku is the real classifier); tighten or swap
+  for a purpose-built detector if the gate lets too much through and wastes Haiku calls.
+
+Local dev: `npm run dev` (uses local D1/R2 simulation).

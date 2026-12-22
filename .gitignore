@@ -1,0 +1,38 @@
+# build artifacts
+cloud/node_modules/
+cloud/.wrangler/
+cloud/dist/
+firmware/agent/out/
+firmware/build/out/
+firmware/build/.stage/
+firmware/build/squashfs-root/
+
+# secrets / credentials — never commit
+firmware/admin-key/
+*.key
+.dev.vars
+.env
+
+# firmware image dumps (large, device-specific)
+flash_backup/
+
+# reverse-engineering python env
+firmware/.venv-re/
+
+# vendor firmware and everything unpacked from it (not ours to publish)
+fw_analysis/
+fw_download/
+*.fw
+
+# built by firmware/build/get-dropbear.sh
+firmware/build/overlay/bin/dropbearmulti
+
+# serial logs contain the Wi-Fi password
+logs/
+
+# private notes and camera pictures
+LOCAL-NOTES.md
+birdcam.txt
+*.jpg
+
+__pycache__/

@@ -1,0 +1,47 @@
+#!/bin/sh
+# ssh-up — start dropbear with KEY-ONLY auth (no passwords at all).
+#
+#   Host key   : persisted at /config/dropbear/dropbear_ed25519_host_key
+#   Your pubkey: put it in   /config/dropbear/authorized_keys   (one key per line)
+#
+# Passwords are disabled (dropbear -s), so with no matching key NOBODY gets in —
+# which is why the launcher keeps telnet as an anti-lockout fallback until you
+# create /config/no-telnet. Binaries come from build/get-dropbear.sh.
+
+PORT="${SSH_PORT:-22}"
+CFG=/config/dropbear
+HOSTKEY="$CFG/dropbear_ed25519_host_key"
+AUTH="$CFG/authorized_keys"
+log() { echo "[ssh-up] $*"; }
+
+command -v dropbear >/dev/null 2>&1 || {
+    log "dropbear not installed yet (build/get-dropbear.sh) — skipping, telnet stays up"
+    return 0 2>/dev/null || exit 0
+}
+
+# PTYs for interactive sessions (rcS doesn't mount devpts)
+[ -d /dev/pts ] || mkdir -p /dev/pts
+mountpoint -q /dev/pts 2>/dev/null || mount -t devpts devpts /dev/pts 2>/dev/null
+
+mkdir -p "$CFG"
+
+# 1) persistent host key (generate once, keep across reboots)
+if [ ! -s "$HOSTKEY" ] && command -v dropbearkey >/dev/null 2>&1; then
+    dropbearkey -t ed25519 -f "$HOSTKEY" >/dev/null 2>&1 && log "generated ed25519 host key"
+fi
+
+# 2) authorized_keys — root's home is "/" (RAM rootfs, writable); repopulate each boot
+if [ -s "$AUTH" ]; then
+    mkdir -p /.ssh && chmod 700 /.ssh
+    cp "$AUTH" /.ssh/authorized_keys && chmod 600 /.ssh/authorized_keys
+    log "installed authorized_keys ($(grep -c . "$AUTH") key line(s))"
+else
+    log "WARNING: $AUTH is missing/empty — key login will fail until you add your public key"
+fi
+
+# 3) start dropbear, key-only
+if [ -f /tmp/dropbear.pid ] && kill -0 "$(cat /tmp/dropbear.pid)" 2>/dev/null; then log "already running"; return 0 2>/dev/null || exit 0; fi
+OPTS="-p $PORT -s -P /tmp/dropbear.pid"          # -s = disable ALL password auth (key only)
+if [ -s "$HOSTKEY" ]; then OPTS="$OPTS -r $HOSTKEY"; else OPTS="$OPTS -R"; fi
+if dropbear $OPTS; then log "dropbear up on :$PORT (key-only auth)"; else log "dropbear failed to start"; fi
+return 0 2>/dev/null || exit 0

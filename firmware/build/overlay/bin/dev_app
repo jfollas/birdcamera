@@ -1,0 +1,72 @@
+#!/bin/sh
+# birdcam launcher  —  replaces the stock VicoHome cloud app (dev_app).
+#
+# The kept vendor initramfs (rcS) starts this via PATH (/system/bin first):
+#     dev_app &
+# Because our custom /system ships THIS file as dev_app and omits the stock
+# cloud binaries, the VicoHome/addx cloud app never runs: no cloud, no MQTT,
+# no frp tunnel, no Chinese DNS. dev_mcu_daemon / Wi-Fi / sensor / IMP are all
+# in the kept kernel+initramfs and keep working.
+#
+# GOAL of this MINIMAL image: prove a self-built /system boots, keep the SoC
+# awake, and give us a root shell over the network. The real capture/stream/
+# upload agent will be supervised from the loop at the bottom later.
+
+LOG=/tmp/birdcam.log
+exec >>"$LOG" 2>&1
+
+# pure-shell "is a process named $1 running?" (this busybox has no pidof)
+proc_running() {
+    for _p in /proc/[0-9]*/comm; do
+        [ -r "$_p" ] || continue
+        read _c < "$_p" 2>/dev/null
+        [ "$_c" = "$1" ] && return 0
+    done
+    return 1
+}
+
+read _up _rest < /proc/uptime 2>/dev/null
+echo "=== [birdcam] launcher start $(date) uptime=${_up}s ==="
+
+# 1) Watchdog insurance. dev_mcu_daemon normally feeds the MCU watchdog; make
+#    sure it won't bite now that we are the app in control.
+dev_mcu_test --wdg_off 2>/dev/null && echo "[birdcam] wdg_off ok"
+
+# 2) Wi-Fi, the SD card and birdcam-agent are owned by /config/boot.sh (started by
+#    /config/app.sh; source in firmware/device/). Nothing to do here.
+
+# 3) Remote admin shell.
+#    Prefer dropbear: encrypted, KEY-ONLY auth (see ssh-up). Keep busybox telnet
+#    as an anti-lockout fallback during bring-up; once SSH works, run
+#    `touch /config/no-telnet` to disable the cleartext fallback for good.
+[ -x /system/bin/ssh-up ] && /system/bin/ssh-up
+if [ -f /config/no-telnet ]; then
+    echo "[birdcam] telnet disabled by /config/no-telnet (SSH key-only)"
+elif ! proc_running telnetd; then
+    telnetd -l /bin/sh && echo "[birdcam] telnetd up on :23 (fallback — 'touch /config/no-telnet' to disable)"
+else
+    echo "[birdcam] telnetd already running"
+fi
+
+# 3b) USB-C console: bring the USB port up as a USB-Ethernet gadget so plugging
+#     into a computer gives a network link to this shell (telnet 10.55.0.1).
+#     (No USB serial tty exists in this kernel.) Runs best-effort; never fatal.
+#     MODE=rndis (Windows/Linux, default) | ecm (mac/Linux) | gether (legacy).
+if [ -x /system/bin/usb-console ]; then
+    MODE=rndis /system/bin/usb-console || echo "[birdcam] usb-console returned nonzero (continuing)"
+fi
+
+# 3c) BLE: the stock app drove the BLE chip over I2C; with it gone BLE should be
+#     silent already. Belt-and-suspenders hold-in-reset (reads ble_rst_pin from
+#     /config/hardware.ini). Never fatal.
+[ -x /system/bin/ble-off ] && /system/bin/ble-off
+
+# 3d) Sub-1GHz chime (CMT2119A) TX driver — remove it as insurance. It only ever
+#     keys TX on a doorbell/chime ring event, which our image never generates.
+[ -x /system/bin/sub1g-off ] && /system/bin/sub1g-off
+
+# 4) Stay resident as THE app and never arm standby, so the SoC stays up.
+echo "[birdcam] resident; SoC should stay awake"
+while : ; do
+    sleep 60
+done

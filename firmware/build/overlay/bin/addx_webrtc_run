@@ -1,0 +1,5 @@
+#!/bin/sh
+# No-op stub. The stock WebRTC worker is intentionally removed (cloud path).
+# rcS backgrounds `addx_webrtc_run &`; this stub just exits so it doesn't log a
+# "not found" error. Safe to delete entirely if you prefer the error.
+exit 0

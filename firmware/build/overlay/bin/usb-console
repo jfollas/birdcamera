@@ -1,0 +1,125 @@
+#!/bin/sh
+# usb-console — bring the USB-C port up as a USB-Ethernet gadget so plugging the
+# camera into a computer gives a network link to a root shell (telnet/ssh).
+#
+# This is the practical substitute for a serial tty: the stock kernel has NO
+# USB serial gadget (no u_serial/usb_f_acm/ttyGS, verified), but the Ethernet
+# gadget modules are all present. Default function is RNDIS (works on Windows
+# and Linux); set MODE=ecm for macOS/Linux CDC-ECM, or MODE=gether for the
+# legacy one-module path.
+#
+#   PC side after plugging in:  it gets 10.55.0.10-20 by DHCP  ->  telnet 10.55.0.1
+#
+# All steps log to stdout (the launcher redirects to /tmp/birdcam.log).
+# Never fatal: on any failure we log and return so the rest of boot continues.
+
+MODE="${MODE:-rndis}"                       # rndis | ecm | gether
+IP="${USB_IP:-10.55.0.1}"
+MASK=255.255.255.0
+MODDIRS="/system/lib/modules /system/lib/modules/3.10.14-Archon /lib/modules /lib/modules/3.10.14-Archon"
+GADGET=/sys/kernel/config/usb_gadget/birdcam
+
+log() { echo "[usb-console] $*"; }
+
+# insmod a module by bare name, searching both module trees; ok if already loaded
+ins() {
+    _m=$1
+    if lsmod 2>/dev/null | grep -q "^${_m%.ko} "; then return 0; fi
+    for d in $MODDIRS; do
+        if [ -e "$d/$_m" ]; then
+            insmod "$d/$_m" 2>/dev/null && { log "insmod $_m"; return 0; }
+        fi
+    done
+    log "WARN: could not insmod $_m"; return 1
+}
+
+log "start (mode=$MODE, ip=$IP)"
+
+# 1) Put the OTG controller in device/gadget mode and register a UDC.
+#    Mirrors the stock insmod_uvc sequence (rmmod dwc2 is harmless if built-in).
+rmmod dwc2 2>/dev/null
+ins udc-core.ko
+ins dwc2-device.ko
+ins configfs.ko
+ins libcomposite.ko
+ins u_ether.ko
+
+# wait briefly for a UDC to appear
+i=0; while [ ! -d /sys/class/udc ] || [ -z "$(ls /sys/class/udc 2>/dev/null)" ]; do
+    i=$((i+1)); [ "$i" -ge 20 ] && break; usleep 100000
+done
+set -- $(ls /sys/class/udc 2>/dev/null); UDC="$1"
+if [ -z "$UDC" ]; then
+    log "ERROR: no UDC registered (USB device mode unavailable) — giving up"
+    return 0 2>/dev/null || exit 0
+fi
+log "UDC = $UDC"
+
+bringup_net() {
+    # usb0 should now exist; give it an address and serve DHCP to the PC
+    i=0; while [ ! -e /sys/class/net/usb0 ]; do i=$((i+1)); [ "$i" -ge 20 ] && break; usleep 100000; done
+    if [ ! -e /sys/class/net/usb0 ]; then log "ERROR: usb0 did not appear"; return 1; fi
+    ifconfig usb0 "$IP" netmask "$MASK" up && log "usb0 up @ $IP"
+    cat > /tmp/udhcpd-usb0.conf <<EOF
+interface usb0
+start   10.55.0.10
+end     10.55.0.20
+option  subnet $MASK
+option  router $IP
+option  lease  86400
+max_leases 10
+lease_file /tmp/udhcpd-usb0.leases
+pidfile    /tmp/udhcpd-usb0.pid
+EOF
+    : > /tmp/udhcpd-usb0.leases
+    if ! { [ -f /tmp/udhcpd-usb0.pid ] && kill -0 "$(cat /tmp/udhcpd-usb0.pid)" 2>/dev/null; }; then
+        udhcpd /tmp/udhcpd-usb0.conf && log "udhcpd serving 10.55.0.10-20 on usb0"
+    fi
+    log "ready: plug into a computer, then  telnet $IP  (PC gets an IP automatically)"
+    return 0
+}
+
+# 2a) Legacy one-module path.
+if [ "$MODE" = "gether" ]; then
+    ins g_ether.ko && bringup_net
+    log "done (gether)"; return 0 2>/dev/null || exit 0
+fi
+
+# 2b) configfs path — explicit RNDIS (Windows) or ECM (mac/Linux).
+mountpoint -q /sys/kernel/config 2>/dev/null || mount -t configfs none /sys/kernel/config 2>/dev/null
+case "$MODE" in
+    ecm)   ins usb_f_ecm.ko;   FUNC="ecm.usb0";   CFGSTR="cdc-ecm" ;;
+    *)     ins usb_f_rndis.ko; FUNC="rndis.usb0"; CFGSTR="rndis" ;;
+esac
+
+if [ -d "$GADGET" ]; then
+    # tear down a previous instance so we can re-bind cleanly
+    echo "" > "$GADGET/UDC" 2>/dev/null
+    rm -f "$GADGET"/configs/c.1/*.usb0 2>/dev/null
+    rmdir "$GADGET"/configs/c.1/strings/0x409 2>/dev/null
+    rmdir "$GADGET"/configs/c.1 2>/dev/null
+    rmdir "$GADGET"/functions/*.usb0 2>/dev/null
+    rmdir "$GADGET"/strings/0x409 2>/dev/null
+fi
+
+mkdir -p "$GADGET" || { log "ERROR: configfs gadget unavailable — try MODE=gether"; return 0 2>/dev/null || exit 0; }
+echo 0x1d6b > "$GADGET/idVendor"     # Linux Foundation
+echo 0x0104 > "$GADGET/idProduct"    # Multifunction Composite Gadget
+echo 0x0200 > "$GADGET/bcdUSB"
+echo 0x0100 > "$GADGET/bcdDevice"
+mkdir -p "$GADGET/strings/0x409"
+echo "birdcam"             > "$GADGET/strings/0x409/manufacturer"
+echo "birdcam USB console" > "$GADGET/strings/0x409/product"
+echo "feeder-01"           > "$GADGET/strings/0x409/serialnumber"
+mkdir -p "$GADGET/functions/$FUNC"
+mkdir -p "$GADGET/configs/c.1/strings/0x409"
+echo "$CFGSTR" > "$GADGET/configs/c.1/strings/0x409/configuration"
+ln -s "$GADGET/functions/$FUNC" "$GADGET/configs/c.1/" 2>/dev/null
+if echo "$UDC" > "$GADGET/UDC" 2>/dev/null; then
+    log "gadget bound ($CFGSTR) to $UDC"
+    bringup_net
+else
+    log "ERROR: UDC bind failed for $CFGSTR — try MODE=gether"
+fi
+log "done ($MODE)"
+return 0 2>/dev/null || exit 0
