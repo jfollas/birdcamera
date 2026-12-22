@@ -142,6 +142,7 @@ func goOnline(cfg Config, spool *Spool, preRollMs *atomic.Int64, sleeper *Sleepe
 			cfg.HeartbeatS, cfg.PreRollMs, cfg.ConfThresh)
 	}
 	go heartbeatLoop(cl, &cfg, sleeper)
+	go runLink(&cfg, sleeper, spool, log.Printf) // cloud link for live-view wake (link.go)
 	log.Printf("online; uploading")
 	spool.RunUploader(cl, log.Printf) // starts with anything left from before
 }

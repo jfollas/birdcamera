@@ -18,7 +18,21 @@ export async function handleIngest(req: Request, env: Env, url: URL): Promise<Re
   }
   if (method === "GET" && p === "/v1/config") return getConfig(req, env);
   if (method === "POST" && p === "/v1/heartbeat") return heartbeat(req, env);
+  if (method === "GET" && p === "/v1/link") return deviceLink(req, env);
   return null;
+}
+
+/**
+ * The camera's live WebSocket link (INTERFACES.md §6). Authenticated by the device token, then
+ * handed to the per-camera DeviceHub Durable Object, which holds the socket and delivers wakes.
+ */
+async function deviceLink(req: Request, env: Env): Promise<Response> {
+  const { deviceId } = await deviceAuth(req, env);
+  if (req.headers.get("Upgrade") !== "websocket") throw new HttpError(426, "expected_websocket");
+  const url = new URL(req.url);
+  url.pathname = "/accept";
+  const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
+  return stub.fetch(new Request(url, req)); // forwards the Upgrade + the WebSocket to the DO
 }
 
 function assertOwns(deviceId: string, key: string) {

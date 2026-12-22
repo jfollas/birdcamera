@@ -7,6 +7,9 @@ import { handleIngest } from "./ingest";
 import { handleApi } from "./api";
 import { HttpError, err, json } from "./util";
 
+// Durable Object class must be exported from the Worker entry module.
+export { DeviceHub } from "./hub";
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
@@ -19,7 +22,7 @@ export default {
       }
       // ingest routes first (device token), then client API (Access)
       const r = (await handleIngest(req, env, url)) ?? (await handleApi(req, env, url));
-      if (r) return withCors(r);
+      if (r) return r.status === 101 ? r : withCors(r); // 101 carries a webSocket; don't rebuild it
       return err("not_found", 404);
     } catch (e) {
       if (e instanceof HttpError) return withCors(e.toResponse());

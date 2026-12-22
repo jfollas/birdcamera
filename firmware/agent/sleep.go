@@ -46,6 +46,7 @@ type Sleeper struct {
 	active    time.Duration // uptime when something last got done
 	photoAt   time.Duration // uptime of the first photo
 	onlineAt  time.Duration
+	holdUntil time.Duration // uptime until which a cloud wake asked us to stay awake
 	photos    int
 	checkedIn bool
 }
@@ -65,6 +66,28 @@ func (z *Sleeper) Active() {
 	z.mu.Lock()
 	z.active = uptime()
 	z.mu.Unlock()
+}
+
+// HoldAwake keeps the camera awake for at least d, at the cloud's request (a live-view wake).
+func (z *Sleeper) HoldAwake(d time.Duration) {
+	z.mu.Lock()
+	if end := uptime() + d; end > z.holdUntil {
+		z.holdUntil = end
+	}
+	z.active = uptime()
+	z.mu.Unlock()
+}
+
+// heldNow reports whether the camera must stay awake: a cloud wake window, an SSH/telnet session,
+// or the stay-awake file.
+func (z *Sleeper) heldNow() bool {
+	z.mu.Lock()
+	hold := z.holdUntil
+	z.mu.Unlock()
+	if uptime() < hold {
+		return true
+	}
+	return held()
 }
 
 // CheckedIn notes that the cloud has heard from the camera since it woke.
@@ -148,7 +171,7 @@ func (z *Sleeper) Run() {
 		return
 	}
 	for ; ; time.Sleep(500 * time.Millisecond) {
-		if held() {
+		if z.heldNow() {
 			z.Active()
 			continue
 		}

@@ -18,11 +18,24 @@ import (
 //go:embed ca-certificates.crt
 var caBundle []byte
 
+// rootPool is the embedded CA set, shared by the HTTP client and the WebSocket link.
+var rootPool *x509.CertPool
+
 func useEmbeddedRoots() {
 	pool := x509.NewCertPool()
 	if pool.AppendCertsFromPEM(caBundle) {
+		rootPool = pool
 		http.DefaultTransport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: pool}
 	}
+}
+
+// clientTLS returns a TLS config that trusts the embedded roots, for connections (like the link's
+// WebSocket) that do not go through http.DefaultTransport.
+func clientTLS() *tls.Config {
+	if rootPool == nil {
+		return nil
+	}
+	return &tls.Config{RootCAs: rootPool}
 }
 
 // usableDNS replaces a name server address that cannot be real. When the router offers an IPv6 name

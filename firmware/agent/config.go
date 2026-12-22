@@ -31,6 +31,7 @@ type Config struct {
 	PIRSensitivity int
 	PIRCooldownS   int
 	ClipS          int    // seconds of video to keep with each photo; 0 = none
+	Link           bool   // hold a cloud WebSocket while awake, for live-view wake (link.go)
 	Sleep          bool   // sleep between visits; see sleep.go
 	CheckinS       int    // longest sleep: wake this often to check in
 	AwakeS         int    // stay up this long after a power-on, button or USB wake
@@ -51,6 +52,7 @@ func MustLoadConfig() *Config {
 		PIRSensitivity: 100, // the vendor's value for this camera
 		PIRCooldownS:   30,
 		ClipS:          8,
+		Link:           true,
 		CheckinS:       3600,
 		AwakeS:         300,
 		TriggerFile:    "/tmp/birdcam.trigger",
@@ -76,7 +78,7 @@ func MustLoadConfig() *Config {
 	}
 	// env overrides (handy for dev on a workstation)
 	for _, k := range []string{"device_id", "token", "cloud_url", "spool_dir", "fw_version",
-		"heartbeat_s", "preroll_ms", "capture", "pir", "pir_sensitivity", "pir_cooldown_s", "clip_s", "sleep", "checkin_s", "awake_s", "trigger_file", "sample_still", "sample_clip"} {
+		"heartbeat_s", "preroll_ms", "capture", "pir", "pir_sensitivity", "pir_cooldown_s", "clip_s", "link", "sleep", "checkin_s", "awake_s", "trigger_file", "sample_still", "sample_clip"} {
 		if v, ok := os.LookupEnv("BIRDCAM_" + strings.ToUpper(k)); ok {
 			c.set(k, v)
 		}
@@ -112,6 +114,8 @@ func (c *Config) set(k, v string) {
 		if n := atoiOr(v, -1); n >= 0 && n <= maxClipS {
 			c.ClipS = n
 		}
+	case "link":
+		c.Link = v != "off"
 	case "sleep":
 		c.Sleep = v == "on"
 	case "checkin_s":

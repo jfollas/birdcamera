@@ -6,6 +6,7 @@ export interface Env {
   DB: D1Database;
   TOKENS: KVNamespace; // key: device token string -> value: deviceId
   STATE: KVNamespace; // small hot state: per-device config override, heartbeat cache
+  DEVICE_HUB: DurableObjectNamespace; // per-camera WebSocket link + wake queue (hub.ts)
   AI: Ai;
   // vars
   SCHEMA_VERSION: string;

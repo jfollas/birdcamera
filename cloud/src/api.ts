@@ -22,8 +22,34 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   if (method === "GET" && p === "/v1/species") return species(req, env);
   if (method === "GET" && p === "/v1/stats") return stats(req, env, url);
   if (method === "GET" && p === "/v1/devices") return devices(req, env);
+  {
+    const m = match("/v1/devices/:id/wake", p);
+    if (method === "POST" && m) return deviceWake(req, env, m.id);
+  }
+  {
+    const m = match("/v1/devices/:id/link", p);
+    if (method === "GET" && m) return deviceLinkState(req, env, m.id);
+  }
   if (method === "GET" && p === "/v1/live") return live(req, env, url);
   return null;
+}
+
+/** Ask a camera to wake for a live look (INTERFACES.md §6). Delivered now if the camera is linked,
+ * else queued until its next check-in. The DeviceHub owns delivery and the queue. */
+async function deviceWake(req: Request, env: Env, deviceId: string): Promise<Response> {
+  accessUser(req);
+  const body = await req.text();
+  const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
+  return stub.fetch(
+    new Request("https://hub/wake", { method: "POST", body: body || "{}", headers: { "content-type": "application/json" } })
+  );
+}
+
+/** Link status for a camera: connected now, last seen, queued wakes. */
+async function deviceLinkState(req: Request, env: Env, deviceId: string): Promise<Response> {
+  accessUser(req);
+  const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
+  return stub.fetch(new Request("https://hub/state"));
 }
 
 interface VisitRow {

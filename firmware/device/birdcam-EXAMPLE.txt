@@ -25,6 +25,8 @@
 #pir_cooldown_s = 30
 # Seconds of video to keep with each photo: 0 to 20, 0 = none
 #clip_s = 8
+# Hold a cloud link while awake so a live look can wake the camera. off to disable.
+#link = on
 
 # Sleep between visits to save the battery. Motion only wakes it for photos if pir is on.
 #sleep = on

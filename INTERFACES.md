@@ -114,6 +114,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `POST` | `/v1/events/{eventId}/complete` | signal all media uploaded; triggers ID pipeline |
 | `GET`  | `/v1/config` | device pulls its own config (zones, schedule, thresholds) |
 | `POST` | `/v1/heartbeat` | liveness + telemetry (battery, rssi) |
+| `GET`  | `/v1/link` | WebSocket upgrade; the camera holds this open while awake (§6a) |
 
 `POST /v1/events` response:
 ```jsonc
@@ -135,8 +136,31 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `GET` | `/v1/live` | returns the current live-view endpoint (WebRTC/HLS via Tunnel) |
 | `POST`| `/v1/events/{eventId}/label` | user correction of a species (feeds future tuning) |
 | `GET` | `/v1/devices` | camera list + last heartbeat/battery |
+| `POST`| `/v1/devices/{deviceId}/wake` | ask a camera to wake for a live look (§6a) |
+| `GET` | `/v1/devices/{deviceId}/link` | link status: connected now, last seen, queued wakes |
 
 Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
+
+---
+
+## 6a. Live link (WebSocket) — the wake channel
+
+One **Durable Object per camera** (`DeviceHub`, keyed by `deviceId`) holds the camera's WebSocket
+and brokers wake commands. SQLite-backed, so it runs on the free Workers plan. This is a *command*
+channel only — it does not stream video, and it does not wake a camera out of deep sleep (that would
+need the Wi-Fi chip's own link; see `firmware/SLEEP.md`). While the camera sleeps it is not
+connected, so a wake is queued and delivered at the next check-in (10-minute expiry, newest 20 kept).
+
+- **Device → cloud** (`GET /v1/link`, device bearer, `Upgrade: websocket`): the agent dials this
+  while awake and online and holds it open. Text frames, one JSON object each:
+  - `{"t":"hello","fw":"<ver>","uptimeS":N}` once on connect
+  - `{"t":"ping"}` every ~30 s (keep-alive; the hub replies `{"t":"pong"}`)
+- **Cloud → device:**
+  - `{"t":"wake","id":"<uuid>","reason":"<str>","untilMs":N}` — stay awake ~`untilMs` and upload now
+  - `{"t":"pong"}`
+- **Client → cloud** (`POST /v1/devices/{deviceId}/wake`, Access). Body (all optional):
+  `{"reason":"watch","ttlS":120}` (`ttlS` clamped 10..900). Response:
+  `{"deviceConnected":bool,"delivered":bool,"queued":bool,"id":"<uuid>"}`.
 
 ---
 

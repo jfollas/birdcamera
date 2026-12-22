@@ -37,7 +37,17 @@
     { "binding": "STATE", "id": "c3f6c42a424948b494497e6f2d601f6e" }
   ],
 
-  "ai": { "binding": "AI" }
+  "ai": { "binding": "AI" },
+
+  // Per-camera WebSocket link + wake queue (src/hub.ts). SQLite-backed DO -> free-plan eligible.
+  "durable_objects": {
+    "bindings": [
+      { "name": "DEVICE_HUB", "class_name": "DeviceHub" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["DeviceHub"] }
+  ]
 
   // Secrets (not here): ANTHROPIC_API_KEY  ->  wrangler secret put ANTHROPIC_API_KEY
   // Optional: enable Cloudflare Images and add an "images" binding for real thumbnail/downsize.
