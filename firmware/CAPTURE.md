@@ -67,3 +67,29 @@ When that instance was killed, the sensor stream stopped (`gc3003 stream off`) a
 framesource channels went to `stop`. The original process stayed alive but got no frames.
 The second instance also recreated the `/tmp/*.socket` files, so they no longer led to it.
 A reboot restored both. To inspect the binary, use the copy in `fw_analysis/rootfs/usr/bin/`.
+
+## The vendor's video path, and an early clip for us (2026-12-22)
+From the vendor binaries, the old serial log and a live copy of the buffer's index:
+- `sdkencode` starts H.264 by itself at boot; its first frame is stamped 0.39 s. It writes to a shared
+  memory buffer of 4,294,416 bytes that several readers can use.
+- `dev_app` reads it and uploads `.ts` slices while recording, or writes `.mp4` plus
+  `.thumbnail.jpg` to the SD card.
+- Cloud stills are not cut from the video. `sdkencode`'s JPEG encoder makes 640x360 pictures, about one
+  a second after a motion wake; `dev_app` uploads them separately ("aws put snap", "aws put ai snap").
+- Measured 11.7 s after a normal boot, without `dev_app`: the buffer held 640x360 H.264 with 6 key
+  frames about 2 s apart, so apparently everything since the start. No 2304x1296 stream was found;
+  it seems to start only when asked (by which command is not known yet).
+
+### Clips (built and installed 2026-12-22)
+- `agent/sdkenc/video.go` reads the buffer (layout documented there), `agent/mp4` wraps it, and
+  `agent/clip.go` picks the seconds. No audio is taken. Setting: `clip_s` (default 8, 0 = off, max 20).
+- Within 15 s of boot a clip starts at the first frame (0.39 s). Otherwise it starts `preroll_ms`
+  before the photo, moved back to the previous key frame (up to 2 s more).
+- The photo is saved first. A clip that fails or is damaged never holds up its photo.
+- Checked: a clip from boot, one after the buffer had wrapped, and one uploaded and fetched back from
+  the cloud. Every frame decoded. Exposure settles within about 5 frames, colour within about 10.
+- Size: 145 to 510 KB each. The buffer holds about 36 s.
+- Motion wake (14:22, USB plugged in): clean clip from 0.4 to 7.9 s after boot, visitor in the first
+  frame, photo at about 4 s. Awake 12.7 s, against 10.3 s without a clip.
+- The video skips 0.3 to 0.5 s three times around the photo, apparently once per snapshot of the burst.
+- `agent/cmd/clipdump` writes any part of the buffer to stdout, for checks by hand.

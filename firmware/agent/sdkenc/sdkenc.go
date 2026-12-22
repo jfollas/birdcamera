@@ -38,6 +38,8 @@ const (
 	sysIPC   = 4117 // MIPS o32 ipc(2); this kernel has no direct shmat syscall
 	ipcSHMAT = 21
 	ipcSHMDT = 22
+
+	shmRDONLY = 0o10000
 )
 
 // MinTimeout outlasts sdkencode's own 2 s wait for a frame. Giving up sooner would release the lock
@@ -49,16 +51,15 @@ var ErrBusy = errors.New("snapshot buffer stayed locked")
 
 // Snapshot requests one JPEG and returns a copy of it.
 func Snapshot(w, h int, timeout time.Duration) ([]byte, error) {
-	id, err := findSnapShm()
+	id, err := findShm(snapShmSize)
 	if err != nil {
 		return nil, err
 	}
-	var base uintptr
-	if _, _, e := syscall.Syscall6(sysIPC, ipcSHMAT, uintptr(id), 0, uintptr(unsafe.Pointer(&base)), 0, 0); e != 0 {
-		return nil, fmt.Errorf("shmat: %w", e)
+	mem, detach, err := attach(id, snapShmSize, false)
+	if err != nil {
+		return nil, err
 	}
-	defer syscall.Syscall6(sysIPC, ipcSHMDT, 0, 0, 0, base, 0)
-	mem := unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&base))), snapShmSize)
+	defer detach()
 
 	// Guards against a different sdkencode build with another layout.
 	if n := binary.LittleEndian.Uint32(mem[offBufSize:]); n != snapBufSize {
@@ -106,16 +107,30 @@ func Snapshot(w, h int, timeout time.Duration) ([]byte, error) {
 	return jpg, nil
 }
 
-// findSnapShm locates the segment by its size: the ftok key depends on rootfs inode numbers.
-func findSnapShm() (int, error) {
+// attach maps a shared memory segment.
+func attach(id, size int, readOnly bool) (mem []byte, detach func(), err error) {
+	flags := uintptr(0)
+	if readOnly {
+		flags = shmRDONLY
+	}
+	var base uintptr
+	if _, _, e := syscall.Syscall6(sysIPC, ipcSHMAT, uintptr(id), flags, uintptr(unsafe.Pointer(&base)), 0, 0); e != 0 {
+		return nil, nil, fmt.Errorf("shmat: %w", e)
+	}
+	mem = unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&base))), size)
+	return mem, func() { syscall.Syscall6(sysIPC, ipcSHMDT, 0, 0, 0, base, 0) }, nil
+}
+
+// findShm locates a segment by its size: the ftok keys depend on rootfs inode numbers.
+func findShm(size int) (int, error) {
 	b, err := os.ReadFile("/proc/sysvipc/shm")
 	if err != nil {
 		return 0, err
 	}
 	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(l); len(f) > 3 && f[3] == strconv.Itoa(snapShmSize) {
+		if f := strings.Fields(l); len(f) > 3 && f[3] == strconv.Itoa(size) {
 			return strconv.Atoi(f[1])
 		}
 	}
-	return 0, errors.New("sdkencode snapshot segment not found")
+	return 0, fmt.Errorf("sdkencode segment of %d bytes not found", size)
 }

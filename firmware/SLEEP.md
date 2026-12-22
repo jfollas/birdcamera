@@ -76,7 +76,6 @@ Installed on the camera 2026-12-22. Off unless `sleep = on`.
 - The first photo came 8.9 s after boot and the second was striped. Test 4 found the cause.
 - "Volume was not properly unmounted" still shows. Linux never clears that mark once set, so it says
   nothing about our unmount; it needs one repair on a computer (`fsck.vfat -a`).
-- Not seen yet: a timer check-in through the new code.
 
 ## Test 4 (13:44): woke on motion twice, no photos
 Cause: after a motion wake (and, as far as seen, only then) `sdkencode` takes its own 640x360
@@ -84,7 +83,13 @@ snapshot every second on the same encoder channel. A process-shared mutex in the
 (offset 0x28000) protects it, but the handler of our command does not take it: the client must.
 Without it the two swapped pictures, and the vendor's loop hung holding the mutex.
 Shortening our timeout after test 3 made this worse. Now `agent/sdkenc/lock.go` takes the mutex for
-each snapshot. Confirmed on a normal boot only; needs a motion wake to prove it.
+each snapshot. Test 5 proved it.
+
+## Test 5 (13:58): everything works (USB plugged in)
+- Motion wake: clean 1280x720 photo, taken within 4 to 5 s of boot, saved at 6.5 s, uploaded, asleep
+  again at 10.3 s.
+- Two timer check-ins followed on schedule, each awake about 7.4 s.
+- The bottom 20 or so rows of the photo are smeared. Cosmetic, cause unknown.
 
 ## Open questions, in test order
 1. Do small birds trigger the PIR wake?

@@ -23,6 +23,8 @@
 # Motion sensor: on takes a photo when something warm moves
 #pir = on
 #pir_cooldown_s = 30
+# Seconds of video to keep with each photo: 0 to 20, 0 = none
+#clip_s = 8
 
 # Sleep between visits to save the battery. Motion only wakes it for photos if pir is on.
 #sleep = on

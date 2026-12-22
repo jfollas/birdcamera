@@ -22,13 +22,25 @@ const (
 
 var snapshot = sdkenc.Snapshot
 
-// SDKCapturer takes stills from the vendor's running sdkencode (see sdkenc). Stills only: the
-// clip is nil until H.264 capture exists, which the contract allows.
+// SDKCapturer takes stills and clips from the vendor's running sdkencode (see sdkenc).
 type SDKCapturer struct {
 	*StubCapturer
 }
 
-func (s *SDKCapturer) Capture(dir string, _ int) (*Keyframe, *Clip, error) {
+func (s *SDKCapturer) Capture(dir string, preRollMs int) (*Keyframe, *Clip, error) {
+	up := uptime()
+	kf, err := captureStill(dir)
+	if err != nil || s.cfg.ClipS == 0 {
+		return kf, nil, err
+	}
+	clip, err := captureClip(dir, up, time.Duration(preRollMs)*time.Millisecond, time.Duration(s.cfg.ClipS)*time.Second)
+	if err != nil {
+		log.Printf("clip: %v (keeping the photo)", err)
+	}
+	return kf, clip, nil
+}
+
+func captureStill(dir string) (*Keyframe, error) {
 	start := time.Now()
 	var frames [][]byte
 	var first time.Duration
@@ -63,12 +75,12 @@ func (s *SDKCapturer) Capture(dir string, _ int) (*Keyframe, *Clip, error) {
 			continue
 		}
 		if err := writeFileSync(filepath.Join(dir, "still.jpg"), jpg); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		log.Printf("photo: first good frame after %d ms, %d bad", first.Milliseconds(), failed)
-		return &Keyframe{MediaRef: MediaRef{W: snapW, H: snapH, Bytes: int64(len(jpg))}}, nil, nil
+		return &Keyframe{MediaRef: MediaRef{W: snapW, H: snapH, Bytes: int64(len(jpg))}}, nil
 	}
-	return nil, nil, lastErr
+	return nil, lastErr
 }
 
 // After a motion wake sdkencode also takes 640x360 snapshots of its own. The lock in sdkenc keeps

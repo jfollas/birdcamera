@@ -45,7 +45,7 @@ func TestCaptureSkipsStartupFrames(t *testing.T) {
 		return f, nil
 	}
 	dir := t.TempDir()
-	kf, _, err := (&SDKCapturer{}).Capture(dir, 0)
+	kf, err := captureStill(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

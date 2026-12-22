@@ -177,6 +177,12 @@ func (s *Spool) uploadOne(cl *Client, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if ev.Clip != nil {
+		// A clip damaged by a power cut must not hold up its photo.
+		if st, err := os.Stat(filepath.Join(dir, "clip.mp4")); os.IsNotExist(err) || err == nil && st.Size() == 0 {
+			ev.Clip = nil
+		}
+	}
 	er, err := cl.PostEvent(ev)
 	if err != nil {
 		return "", err
