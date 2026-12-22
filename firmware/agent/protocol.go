@@ -14,10 +14,34 @@ type Client struct {
 	base  string
 	token string
 	hc    *http.Client
+	live  *http.Client // short-timeout client for near-live frames
 }
 
 func NewClient(c *Config) *Client {
-	return &Client{base: c.CloudURL, token: c.Token, hc: &http.Client{Timeout: 90 * time.Second}}
+	return &Client{
+		base:  c.CloudURL,
+		token: c.Token,
+		hc:    &http.Client{Timeout: 90 * time.Second},
+		live:  &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+// PutLiveFrame uploads one near-live snapshot (latest-wins) for live view (INTERFACES §6a).
+func (cl *Client) PutLiveFrame(jpg []byte) error {
+	req, _ := http.NewRequest("PUT", cl.base+"/v1/live", bytes.NewReader(jpg))
+	req.ContentLength = int64(len(jpg))
+	req.Header.Set("Content-Type", "image/jpeg")
+	cl.auth(req)
+	resp, err := cl.live.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("live %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func (cl *Client) auth(req *http.Request) {

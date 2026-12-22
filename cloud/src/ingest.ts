@@ -19,7 +19,27 @@ export async function handleIngest(req: Request, env: Env, url: URL): Promise<Re
   if (method === "GET" && p === "/v1/config") return getConfig(req, env);
   if (method === "POST" && p === "/v1/heartbeat") return heartbeat(req, env);
   if (method === "GET" && p === "/v1/link") return deviceLink(req, env);
+  if (method === "PUT" && p === "/v1/live") return putLiveFrame(req, env);
   return null;
+}
+
+const MAX_LIVE_FRAME = 512 * 1024; // a 640x360 JPEG is a few tens of KB; cap a runaway
+const LIVE_TS_TTL = 3600; // seconds the "last live frame" timestamp lives in STATE
+
+/**
+ * The camera pushes a near-live snapshot here (~1 fps) while a wake window is open (INTERFACES
+ * §6a). Latest-wins: it overwrites one R2 object per device and records when it landed, so the
+ * client can show the frame and its age. Not an event — nothing is kept in D1.
+ */
+async function putLiveFrame(req: Request, env: Env): Promise<Response> {
+  const { deviceId } = await deviceAuth(req, env);
+  const body = await req.arrayBuffer();
+  if (body.byteLength < 2 || body.byteLength > MAX_LIVE_FRAME) throw new HttpError(413, "bad_live_frame");
+  await env.BUCKET.put(`${deviceId}/live/latest.jpg`, body, {
+    httpMetadata: { contentType: "image/jpeg" },
+  });
+  await env.STATE.put(`live:ts:${deviceId}`, String(Date.now()), { expirationTtl: LIVE_TS_TTL });
+  return json({ ok: true, bytes: body.byteLength });
 }
 
 /**

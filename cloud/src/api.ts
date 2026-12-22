@@ -30,8 +30,24 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     const m = match("/v1/devices/:id/link", p);
     if (method === "GET" && m) return deviceLinkState(req, env, m.id);
   }
+  if (method === "GET" && p === "/v1/live/frame") return liveFrame(req, env, url);
   if (method === "GET" && p === "/v1/live") return live(req, env, url);
   return null;
+}
+
+/** The latest near-live snapshot the camera pushed (INTERFACES §6a). 204 when there is none yet.
+ * `X-Frame-Age-Ms` tells the client how stale the frame is so it can show "live" vs "last seen". */
+async function liveFrame(req: Request, env: Env, url: URL): Promise<Response> {
+  accessUser(req);
+  const device = url.searchParams.get("device") ?? "feeder-01";
+  const obj = await env.BUCKET.get(`${device}/live/latest.jpg`);
+  if (!obj) return new Response(null, { status: 204 });
+  const ts = await env.STATE.get(`live:ts:${device}`);
+  const h = new Headers();
+  h.set("content-type", "image/jpeg");
+  h.set("cache-control", "no-store");
+  if (ts) h.set("x-frame-age-ms", String(Date.now() - Number(ts)));
+  return new Response(obj.body, { headers: h });
 }
 
 /** Ask a camera to wake for a live look (INTERFACES.md §6). Delivered now if the camera is linked,

@@ -6,6 +6,7 @@ import { Env } from "./types";
 import { handleIngest } from "./ingest";
 import { handleApi } from "./api";
 import { HttpError, err, json } from "./util";
+import { APP_HTML } from "./app";
 
 // Durable Object class must be exported from the Worker entry module.
 export { DeviceHub } from "./hub";
@@ -17,8 +18,12 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors() });
 
     try {
-      if (url.pathname === "/" || url.pathname === "/v1/health") {
+      if (url.pathname === "/v1/health") {
         return json({ ok: true, service: "birdcam-cloud", schemaVersion: Number(env.SCHEMA_VERSION) });
+      }
+      // The live-view web app (behind Access in production; the API calls it makes are gated).
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/live")) {
+        return new Response(APP_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
       }
       // ingest routes first (device token), then client API (Access)
       const r = (await handleIngest(req, env, url)) ?? (await handleApi(req, env, url));

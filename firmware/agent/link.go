@@ -35,14 +35,19 @@ type waker interface {
 	HoldAwake(time.Duration)
 }
 
-func runLink(cfg *Config, sleeper *Sleeper, spool *Spool, logf func(string, ...any)) {
+// liveWaker starts/extends the near-live snapshot feed (the Live streamer in production).
+type liveWaker interface {
+	Wake(time.Duration)
+}
+
+func runLink(cfg *Config, sleeper *Sleeper, spool *Spool, live liveWaker, logf func(string, ...any)) {
 	if !cfg.Link || cfg.CloudURL == "" {
 		return
 	}
 	backoff := linkBackoffBase
 	for {
 		start := time.Now()
-		if err := linkOnce(cfg, sleeper, spool, logf); err != nil {
+		if err := linkOnce(cfg, sleeper, spool, live, logf); err != nil {
 			logf("link: %v (retry in %s)", err, backoff)
 		}
 		if time.Since(start) > time.Minute {
@@ -55,7 +60,7 @@ func runLink(cfg *Config, sleeper *Sleeper, spool *Spool, logf func(string, ...a
 	}
 }
 
-func linkOnce(cfg *Config, sleeper *Sleeper, spool *Spool, logf func(string, ...any)) error {
+func linkOnce(cfg *Config, sleeper *Sleeper, spool *Spool, live liveWaker, logf func(string, ...any)) error {
 	conn, err := ws.Dial(wsURL(cfg.CloudURL)+"/v1/link",
 		map[string]string{"Authorization": "Bearer " + cfg.Token}, clientTLS(), linkDialTimeout)
 	if err != nil {
@@ -96,11 +101,11 @@ func linkOnce(cfg *Config, sleeper *Sleeper, spool *Spool, logf func(string, ...
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
-		handleLink(m, sleeper, spool, logf)
+		handleLink(m, sleeper, live, spool, logf)
 	}
 }
 
-func handleLink(m linkMsg, w waker, spool *Spool, logf func(string, ...any)) {
+func handleLink(m linkMsg, w waker, live liveWaker, spool *Spool, logf func(string, ...any)) {
 	switch m.T {
 	case "wake":
 		d := time.Duration(m.UntilMs) * time.Millisecond
@@ -108,6 +113,9 @@ func handleLink(m linkMsg, w waker, spool *Spool, logf func(string, ...any)) {
 			d = 2 * time.Minute
 		}
 		w.HoldAwake(d)
+		if live != nil {
+			live.Wake(d)
+		}
 		if spool != nil {
 			spool.Kick()
 		}
