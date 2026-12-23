@@ -12,7 +12,7 @@ CONF=${BC_CONF:-/config/birdcam.conf}
 SD=${BC_SD:-/mnt/sd}
 SDDEV=${BC_SDDEV:-/dev/mmcblk0p1}
 AGENT=$SD/birdcam/bin/birdcam-agent
-KEYS="wifi_ssid wifi_pass wifi_ssid_2 wifi_pass_2 wifi_ssid_prev wifi_pass_prev device_id token cloud_url pir pir_sensitivity pir_cooldown_s clip_s link sleep checkin_s awake_s wake_url wake_token"
+KEYS="wifi_ssid wifi_pass wifi_ssid_2 wifi_pass_2 wifi_ssid_prev wifi_pass_prev device_id token cloud_url pir pir_sensitivity pir_cooldown_s clip_s clip_sound link sleep checkin_s awake_s wake_url wake_token"
 CR=$(printf '\r')
 TAB=$(printf '\t')
 BOM=$(printf '\357\273\277')
@@ -169,7 +169,7 @@ sleep_now() {
     # Never sleep without a timer that is sure to wake the camera again.
     case $(dev_mcu_test --alarm_info 2>/dev/null) in
         *"bEnable:1 sec:$SECS")
-            say "sleep: now, for up to $SECS s"
+            say "sleep: now, timer $SECS"
             dev_mcu_test --system_state 0 >/dev/null 2>&1
             sleep 20
             say "sleep: still awake" ;;
@@ -208,7 +208,7 @@ supervise() {
     MOUNTED= AGENT_PID= RESULT= DOWN=0 FIRST=1
     # The card appears a little after boot. Wait for it so its settings are used first.
     n=0
-    while [ ! -b "$SDDEV" ] && [ $n -lt 8 ]; do sleep 1; n=$((n + 1)); done
+    while [ ! -b "$SDDEV" ] && [ $n -lt 80 ]; do usleep 100000; n=$((n + 1)); done
     while :; do
         # SD card: a card put in while running is picked up too.
         if [ -n "$MOUNTED" ] && [ ! -b "$SDDEV" ]; then

@@ -31,7 +31,7 @@ func main() {
 	f, err := sdkenc.Video(at(os.Args[1]), at(os.Args[2]))
 	var out []byte
 	if err == nil {
-		out, err = mp4.Mux(f, sdkenc.VideoW, sdkenc.VideoH)
+		out, err = mp4.Mux(f, sdkenc.VideoW, sdkenc.VideoH, nil)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

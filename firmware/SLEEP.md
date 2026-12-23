@@ -132,7 +132,8 @@ The first time it went back to sleep by itself after 45 s, as nobody was watchin
 **The timer runs fast while the chip is connected.** Set to 360 s it woke the camera after about 148 s,
 twice, with reason 6 (an earlier 180 s became about 75 s). The keep-alive, set to 30 s, went out every
 12.6 s. Both are about 2.4 times too fast, so probably the chip's clock miscounts in its connected
-sleep. Without the connection 120 s took about 117 s. Not corrected yet; an hour would be about 25 min.
+sleep. Without the connection 120 s took about 117 s. The agent now multiplies by 2.4 when the chip is connected
+(`chipSeconds`): a 600 s sleep took 605 s.
 
 ## Research notes on remote wake (2026-12-22, partly superseded)
 

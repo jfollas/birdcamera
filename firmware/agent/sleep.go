@@ -34,7 +34,7 @@ const (
 var (
 	wakeReasonFile = "/tmp/wakeup_type"
 	wakeDoneFile   = "/tmp/birdcam.wake-handled"
-	sleepFile      = "/tmp/birdcam.sleep" // seconds until the check-in, for boot.sh
+	sleepFile      = "/tmp/birdcam.sleep" // what the timer is set to, for boot.sh to check
 	stayAwakeFile  = "/tmp/birdcam.stay-awake"
 	procNetTCP     = "/proc/net/tcp"
 )
@@ -245,14 +245,16 @@ func (z *Sleeper) sleep(up time.Duration) {
 		}
 	}
 	z.logWake(up)
-	if err := os.WriteFile(sleepFile, []byte(fmt.Sprintln(z.cfg.CheckinS)), 0o600); err != nil {
+	// If the chip loses its connection the timer may run at normal speed: a late check-in, no worse.
+	ticks := chipSeconds(z.cfg.CheckinS, armed)
+	if err := os.WriteFile(sleepFile, []byte(fmt.Sprintln(ticks)), 0o600); err != nil {
 		log.Printf("sleep: %v", err)
 		return
 	}
-	if err := setAlarm(uint32(z.cfg.CheckinS)); err != nil {
+	if err := setAlarm(ticks); err != nil {
 		log.Printf("sleep: timer: %v", err) // boot.sh checks it, and falls back to a short one
 	}
-	log.Printf("sleeping; check-in in %ds, remote wake %v", z.cfg.CheckinS, armed)
+	log.Printf("sleeping; check-in in %ds (timer %d), remote wake %v", z.cfg.CheckinS, ticks, armed)
 	exit(sleepExit)
 }
 

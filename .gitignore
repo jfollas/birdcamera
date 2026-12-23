@@ -36,3 +36,4 @@ birdcam.txt
 *.jpg
 
 __pycache__/
+firmware/micrec/out/

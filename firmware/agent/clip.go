@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"log"
 	"path/filepath"
 	"time"
 
+	"birdcam-agent/mic"
 	"birdcam-agent/mp4"
 	"birdcam-agent/sdkenc"
 )
@@ -17,7 +19,26 @@ const (
 	justBooted = 15 * time.Second
 )
 
-var bufferedVideo = sdkenc.Video
+var (
+	bufferedVideo = sdkenc.Video
+	bufferedSound = func(from, to time.Duration) []int16 { return nil } // set by startSound
+)
+
+const micPipe = "/tmp/birdcam.mic" // also in device/app.sh
+
+// startSound keeps the microphone's latest sound for clips. Without it clips are silent.
+func startSound(cfg *Config) {
+	if !cfg.ClipSound || cfg.ClipS == 0 || cfg.Capture == "stub" {
+		return
+	}
+	r := mic.New(time.Duration(cfg.ClipS)*time.Second + 8*time.Second)
+	bufferedSound = r.Between
+	go func() {
+		// micrec has been recording since before the SD card was up. Without it, start now.
+		log.Printf("sound: %v; recording from now", r.RunPipe(micPipe))
+		log.Printf("no sound: %v", r.Run(uptime))
+	}()
+}
 
 // captureClip saves the video around a photo requested at uptime up. It waits until the clip's
 // last frame has been recorded.
@@ -39,7 +60,12 @@ func captureClip(dir string, up, preRoll, length time.Duration) (*Clip, error) {
 	if len(frames) < 2 {
 		return nil, errors.New("not enough video")
 	}
-	b, err := mp4.Mux(frames, sdkenc.VideoW, sdkenc.VideoH)
+	var sound *mp4.Sound
+	if x := bufferedSound(frames[0].At, frames[len(frames)-1].At+time.Second/15); x != nil {
+		mic.Boost(x)
+		sound = &mp4.Sound{Rate: mic.Rate, Samples: x}
+	}
+	b, err := mp4.Mux(frames, sdkenc.VideoW, sdkenc.VideoH, sound)
 	if err != nil {
 		return nil, err
 	}

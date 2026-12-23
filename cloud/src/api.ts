@@ -194,12 +194,43 @@ async function getEvent(req: Request, env: Env, url: URL, id: string): Promise<R
 async function getMedia(req: Request, env: Env, url: URL): Promise<Response> {
   await accessUser(req, env);
   const key = matchRest("/v1/media/", url.pathname)!;
+  const headers = new Headers({ "accept-ranges": "bytes", "cache-control": "private, max-age=3600" });
+
+  // Safari plays video only from a server that answers Range requests.
+  const want = req.headers.get("range");
+  if (want) {
+    const info = await env.BUCKET.head(key);
+    if (!info) throw new HttpError(404, "not_found");
+    const r = parseRange(want, info.size);
+    if (r === "unsatisfiable") {
+      headers.set("content-range", `bytes */${info.size}`);
+      return new Response(null, { status: 416, headers });
+    }
+    if (r) {
+      const part = await env.BUCKET.get(key, { range: r });
+      if (!part) throw new HttpError(404, "not_found");
+      part.writeHttpMetadata(headers);
+      headers.set("content-range", `bytes ${r.offset}-${r.offset + r.length - 1}/${info.size}`);
+      headers.set("content-length", String(r.length));
+      return new Response(part.body, { status: 206, headers });
+    }
+  }
   const obj = await env.BUCKET.get(key);
   if (!obj) throw new HttpError(404, "not_found");
-  const headers = new Headers();
   obj.writeHttpMetadata(headers);
-  headers.set("cache-control", "private, max-age=3600");
+  headers.set("content-length", String(obj.size));
   return new Response(obj.body, { headers });
+}
+
+/** One "bytes=a-b", "bytes=a-" or "bytes=-n" range. null = something else, so send the whole file. */
+function parseRange(h: string, size: number): { offset: number; length: number } | "unsatisfiable" | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(h.trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  const offset = m[1] ? Number(m[1]) : Math.max(size - Number(m[2]), 0);
+  const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  if (m[1] && m[2] && Number(m[2]) < offset) return null;
+  if (offset > end || (!m[1] && Number(m[2]) === 0)) return "unsatisfiable";
+  return { offset, length: end - offset + 1 };
 }
 
 async function species(req: Request, env: Env): Promise<Response> {
@@ -236,7 +267,11 @@ async function stats(req: Request, env: Env, url: URL): Promise<Response> {
 
 async function devices(req: Request, env: Env): Promise<Response> {
   await accessUser(req, env);
-  const rows = (await env.DB.prepare(`SELECT * FROM devices ORDER BY last_seen DESC`).all()).results;
+  const rows = (await env.DB.prepare(
+    `SELECT d.*, (SELECT t.battery_mv FROM telemetry t WHERE t.device_id = d.device_id
+                   ORDER BY t.at DESC LIMIT 1) AS battery_mv
+       FROM devices d ORDER BY d.last_seen DESC`,
+  ).all()).results;
   return json({ schemaVersion: SCHEMA_VERSION, devices: rows });
 }
 

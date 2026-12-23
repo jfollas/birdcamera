@@ -82,7 +82,7 @@ From the vendor binaries, the old serial log and a live copy of the buffer's ind
 
 ### Clips (built and installed 2026-12-22)
 - `agent/sdkenc/video.go` reads the buffer (layout documented there), `agent/mp4` wraps it, and
-  `agent/clip.go` picks the seconds. No audio is taken. Setting: `clip_s` (default 8, 0 = off, max 20).
+  `agent/clip.go` picks the seconds. Setting: `clip_s` (default 8, 0 = off, max 20).
 - Within 15 s of boot a clip starts at the first frame (0.39 s). Otherwise it starts `preroll_ms`
   before the photo, moved back to the previous key frame (up to 2 s more).
 - The photo is saved first. A clip that fails or is damaged never holds up its photo.
@@ -92,4 +92,18 @@ From the vendor binaries, the old serial log and a live copy of the buffer's ind
 - Motion wake (14:22, USB plugged in): clean clip from 0.4 to 7.9 s after boot, visitor in the first
   frame, photo at about 4 s. Awake 12.7 s, against 10.3 s without a clip.
 - The video skips 0.3 to 0.5 s three times around the photo, apparently once per snapshot of the burst.
+- Sound (2026-12-23): `agent/mic` reads the microphone, `agent/flac` encodes it, `agent/mp4` adds the
+  track. Setting: `clip_sound` (default on).
+  - The audio in sdkencode's buffer (AAC 16 kHz, G.711 8 kHz) is silent filler: it has no recording
+    code. `dev_app` recorded through libimp. We use `/dev/dsp` directly, with ioctls read from libimp.
+  - `micrec` (C, 56 KB, in `/config`) starts recording 1.2 s after boot; the agent needs the SD card and
+    starts at 2.3 s. Sound waits in the pipe `/tmp/birdcam.mic`, each block with its uptime. Without
+    micrec the agent records by itself, from about 3 s.
+  - The microphone thumps for 0.25 s as it powers up, so 0.32 s is dropped. A clip from boot has sound
+    from 1.2 s in (was 3.1 s). `/config` is not mounted before 1.15 s, so earlier needs a new rootfs.
+  - The vendor has the same gap and hides it: `dev_app` asks sdkencode where its silent filler ended
+    and adds more up to its first real frame ("Fill AAC mute data").
+  - The gain stays at the default 16 of 31. A new gain takes effect after a random 0 to 1 s or more.
+    Each clip is high-passed at 100 Hz and raised up to 320 times instead.
+  - Checked in Chrome: plays, and music in the room came through as clear notes. Safari not tried.
 - `agent/cmd/clipdump` writes any part of the buffer to stdout, for checks by hand.

@@ -25,6 +25,8 @@
 #pir_cooldown_s = 30
 # Seconds of video to keep with each photo: 0 to 20, 0 = none
 #clip_s = 8
+# Record sound in the video too. It also picks up people talking nearby. off to disable.
+#clip_sound = on
 # Hold a cloud link while awake so a live look can wake the camera. off to disable.
 #link = on
 

@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"crypto/sha1"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -107,7 +109,14 @@ func TestSleepSetsTheTimerAndDropsAnUnusableServer(t *testing.T) {
 		exit = func(c int) { code = c }
 		z.SetArmed(armed)
 		z.sleep(8 * time.Second)
-		if alarm != 3600 || code != sleepExit {
+		want := uint32(3600)
+		if armed {
+			want = 8640 // the timer runs fast
+		}
+		if b, _ := os.ReadFile(sleepFile); strings.TrimSpace(string(b)) != fmt.Sprint(want) {
+			t.Errorf("armed=%v: boot.sh is told %q", armed, b)
+		}
+		if alarm != want || code != sleepExit {
 			t.Errorf("alarm %d exit %d", alarm, code)
 		}
 		if cleared := len(*calls) == 1; cleared == armed {

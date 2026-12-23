@@ -29,6 +29,7 @@ func main() {
 	// Taking photos never waits for the network. Everything that needs it runs separately.
 	var preRollMs atomic.Int64
 	preRollMs.Store(int64(cfg.PreRollMs))
+	startSound(cfg)
 	go logTelemetry(cfg, time.Duration(cfg.HeartbeatS)*time.Second)
 	sleeper := NewSleeper(cfg, spool)
 	spool.Progress = sleeper.Active

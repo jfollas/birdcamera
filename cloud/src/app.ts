@@ -1,7 +1,8 @@
 // The live-view web app (client/SPEC.md §3.1), served from the Worker at "/" behind Access.
 // One page, no build step, no framework — talks only to the §4 client API, same origin so the
 // Access session cookie rides along. "Watch" wakes the camera (POST /v1/devices/{id}/wake) and
-// polls the near-live snapshot (GET /v1/live/frame); a recent-visits strip uses GET /v1/events.
+// polls the near-live snapshot (GET /v1/live/frame); a recent-visits strip uses GET /v1/events and
+// opens each visit's video clip, or its photo, in a viewer.
 export const APP_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -23,6 +24,7 @@ export const APP_HTML = `<!DOCTYPE html>
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0; background: var(--bg); color: var(--ink);
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -73,6 +75,28 @@ export const APP_HTML = `<!DOCTYPE html>
   .card .thumb { width: 132px; height: 88px; border-radius: 10px; object-fit: cover; background: var(--line); display: block; border: 1px solid var(--line); }
   .card .cap { font-size: 12px; margin-top: 5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card .cap small { color: var(--muted); }
+  button.card { padding: 0; border: 0; background: none; border-radius: 10px; font-weight: 400; text-align: left; }
+  .card .pic { position: relative; display: block; }
+  .card .play {
+    position: absolute; right: 6px; bottom: 6px; display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.65); color: #fff; font-size: 11px; font-weight: 600;
+  }
+  .play::before { content: ""; border-left: 7px solid #fff; border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+  .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
+  .bars i { width: 3px; background: var(--line); border-radius: 1px; }
+  .bars i:nth-child(1) { height: 4px; } .bars i:nth-child(2) { height: 7px; }
+  .bars i:nth-child(3) { height: 9px; } .bars i:nth-child(4) { height: 12px; }
+  .bars i.lit { background: var(--live); } .bars.weak i.lit { background: var(--warn); }
+  dialog {
+    width: min(920px, calc(100vw - 24px)); max-width: none; padding: 0; border: 1px solid var(--line);
+    border-radius: 14px; background: var(--panel); color: var(--ink); overflow: hidden;
+  }
+  dialog::backdrop { background: rgba(0,0,0,.7); }
+  .vmedia { background: #000; aspect-ratio: 16 / 9; max-height: 75vh; width: 100%; }
+  .vmedia video, .vmedia img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .vbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; }
+  .vbar .acts { display: flex; gap: 8px; }
+  .vbar button { padding: 8px 14px; }
   .empty { color: var(--muted); font-size: 13px; }
   @media (prefers-reduced-motion: reduce) { .badge .dot { animation: none; } }
 </style>
@@ -90,6 +114,7 @@ export const APP_HTML = `<!DOCTYPE html>
   <div class="status" id="status">
     <span class="pill"><span class="dot" id="connDot"></span><span id="connText">checking…</span></span>
     <span class="pill" id="battPill" hidden><span>🔋</span><span id="battText"></span></span>
+    <span class="pill" id="wifiPill" hidden><span class="bars" id="wifiBars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="wifiText"></span></span>
     <span class="pill" id="seenPill" hidden><span id="seenText"></span></span>
   </div>
 
@@ -110,6 +135,17 @@ export const APP_HTML = `<!DOCTYPE html>
   <h2>Recent visits</h2>
   <div class="strip" id="strip"><span class="empty">Loading…</span></div>
 </div>
+
+<dialog id="viewer" aria-labelledby="vTitle">
+  <div class="vmedia" id="vMedia"></div>
+  <div class="vbar">
+    <div><strong id="vTitle"></strong><div class="sub" id="vWhen"></div></div>
+    <div class="acts">
+      <button id="vSwap" hidden></button>
+      <button id="vClose">Close</button>
+    </div>
+  </div>
+</dialog>
 
 <script>
 (function () {
@@ -160,7 +196,21 @@ export const APP_HTML = `<!DOCTYPE html>
         $("battPill").hidden = false;
         $("battText").textContent = (dev.battery_mv / 1000).toFixed(2) + " V" + (dev.charging ? " ⚡" : "");
       }
+      if (dev) showWifi(dev.rssi);
     }).catch(function () {});
+  }
+
+  // Signal at the camera's last check-in, in dBm: nearer to 0 is stronger.
+  function showWifi(rssi) {
+    $("wifiPill").hidden = !(rssi < 0);
+    if (!(rssi < 0)) return;
+    var n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
+    var word = ["", "weak", "fair", "good", "excellent"][n];
+    var bars = $("wifiBars");
+    bars.className = "bars" + (n <= 2 ? " weak" : "");
+    for (var i = 0; i < 4; i++) bars.children[i].className = i < n ? "lit" : "";
+    $("wifiText").textContent = "Wi-Fi " + word;
+    $("wifiPill").title = rssi + " dBm at the last check-in";
   }
 
   // ---- live frames --------------------------------------------------------
@@ -233,20 +283,54 @@ export const APP_HTML = `<!DOCTYPE html>
       if (!d || !d.items || !d.items.length) { strip.innerHTML = '<span class="empty">No visits yet.</span>'; return; }
       strip.innerHTML = "";
       d.items.forEach(function (v) {
-        var a = document.createElement("a");
+        var a = document.createElement("button");
         a.className = "card";
-        a.href = (v.media && (v.media.stillUrl || v.media.thumbUrl)) || "#";
-        a.target = "_blank"; a.rel = "noopener";
+        var media = v.media || {};
         var sp = (v.id && v.id.species && v.id.species[0]) ? v.id.species[0].commonName : null;
         var when = new Date(v.startedAt);
         var cap = sp || (v.id && v.id.status === "no_bird" ? "No bird" : "Unidentified");
-        a.innerHTML = '<img class="thumb" loading="lazy" alt="" src="' +
-          ((v.media && (v.media.thumbUrl || v.media.stillUrl)) || "") + '"><div class="cap">' +
-          escapeHtml(cap) + '<br><small>' + when.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + '</small></div>';
+        var at = when.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+        a.innerHTML = '<span class="pic"><img class="thumb" loading="lazy" alt="" src="' +
+          (media.thumbUrl || media.stillUrl || "") + '">' + (media.clipUrl ? '<span class="play">Video</span>' : "") +
+          '</span><div class="cap">' + escapeHtml(cap) + '<br><small>' + at + '</small></div>';
+        a.addEventListener("click", function () { openVisit(cap, at, media); });
         strip.appendChild(a);
       });
     }).catch(function () { $("strip").innerHTML = '<span class="empty">Could not load visits.</span>'; });
   }
+  // ---- visit viewer: the clip if there is one, else the photo -------------
+  function openVisit(title, at, media) {
+    var showing = media.clipUrl ? "clip" : "photo";
+    function render() {
+      var el;
+      if (showing === "clip") {
+        el = document.createElement("video");
+        el.controls = true; el.playsInline = true;
+        if (media.stillUrl) el.poster = media.stillUrl;
+        el.onerror = function () { if (el.isConnected) $("vWhen").textContent = at + " · the video could not be played"; };
+        el.src = media.clipUrl;
+        el.play().catch(function (e) { // the browser may refuse to start with sound
+          if (e.name === "NotAllowedError") { el.muted = true; el.play().catch(function () {}); }
+        });
+      } else {
+        el = document.createElement("img");
+        el.alt = title + ", " + at;
+        el.src = media.stillUrl || media.thumbUrl || "";
+      }
+      $("vMedia").replaceChildren(el);
+      $("vWhen").textContent = at;
+      $("vSwap").hidden = !(media.clipUrl && media.stillUrl);
+      $("vSwap").textContent = showing === "clip" ? "Show photo" : "Show video";
+    }
+    $("vTitle").textContent = title;
+    $("vSwap").onclick = function () { showing = showing === "clip" ? "photo" : "clip"; render(); };
+    render();
+    $("viewer").showModal();
+  }
+  $("vClose").addEventListener("click", function () { $("viewer").close(); });
+  $("viewer").addEventListener("click", function (e) { if (e.target === this) this.close(); }); // the backdrop
+  $("viewer").addEventListener("close", function () { $("vMedia").replaceChildren(); }); // stops the download
+
   function escapeHtml(s) { var d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
 
   // ---- boot ---------------------------------------------------------------

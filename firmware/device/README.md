@@ -5,6 +5,7 @@ Installed in `/config` (writable flash), so they change without reflashing `/sys
 | File here | On the camera |
 |---|---|
 | `app.sh` | `/config/app.sh`, run at boot by the vendor's rcS |
+| `../micrec/out/micrec` | `/config/micrec`: records sound from 1.2 s after boot (`../micrec/build.sh`) |
 | `boot.sh` | `/config/boot.sh`: settings import, Wi-Fi, SD card, agent supervisor |
 | `birdcam-EXAMPLE.txt` | SD card, template for `birdcam.txt` |
 | (not in repo) | `/config/birdcam.conf`: all settings, contains secrets |
