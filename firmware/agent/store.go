@@ -183,12 +183,22 @@ func (s *Spool) uploadOne(cl *Client, id string) (string, error) {
 			ev.Clip = nil
 		}
 	}
+	if ev.Keyframe != nil && ev.Keyframe.Full != nil {
+		if st, err := os.Stat(filepath.Join(dir, "full.mp4")); os.IsNotExist(err) || err == nil && st.Size() == 0 {
+			ev.Keyframe.Full = nil
+		}
+	}
 	er, err := cl.PostEvent(ev)
 	if err != nil {
 		return "", err
 	}
 	if t, ok := er.Uploads["keyframe"]; ok {
 		if err := cl.UploadFile(t, filepath.Join(dir, "still.jpg"), "image/jpeg"); err != nil {
+			return "", err
+		}
+	}
+	if t, ok := er.Uploads["full"]; ok {
+		if err := cl.UploadFile(t, filepath.Join(dir, "full.mp4"), "video/mp4"); err != nil {
 			return "", err
 		}
 	}

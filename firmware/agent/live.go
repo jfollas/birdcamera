@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,8 @@ import (
 
 const (
 	liveW, liveH = 640, 360
+	hdW, hdH     = 1920, 1080
+	hdKbps       = 2500
 
 	msgVideo = 1 // H.264 Annex B
 	msgSound = 2 // G.711 u-law, 16 kHz mono
@@ -37,6 +40,8 @@ var (
 	liveIntervalForTest = 1 * time.Second // between JPEGs
 	pushRetry           = 5 * time.Second
 	followVideo         = func() (videoSource, error) { return sdkenc.Follow(sdkenc.Sub) }
+	followHD            = openHD
+	hdSilence           = 3 * time.Second // without a frame: go back to the small stream
 )
 
 type liveUploader interface {
@@ -174,6 +179,7 @@ func (lv *Live) push(stop <-chan struct{}) {
 // stream sends video and sound whenever somebody watches. It returns nil when stop closes.
 func (lv *Live) stream(c pushConn, stop <-chan struct{}) error {
 	var viewers atomic.Int32
+	var wantHD atomic.Bool
 	lost := make(chan error, 1)
 	go func() {
 		for {
@@ -184,10 +190,12 @@ func (lv *Live) stream(c pushConn, stop <-chan struct{}) error {
 				return
 			}
 			var m struct {
-				T string `json:"t"`
-				N int32  `json:"n"`
+				T  string `json:"t"`
+				N  int32  `json:"n"`
+				HD bool   `json:"hd"`
 			}
 			if json.Unmarshal(b, &m) == nil && m.T == "viewers" {
+				wantHD.Store(m.HD)
 				viewers.Store(m.N)
 			}
 		}
@@ -201,9 +209,34 @@ func (lv *Live) stream(c pushConn, stop <-chan struct{}) error {
 		lastPing = time.Now()
 		frames   int
 		tick     = time.NewTicker(25 * time.Millisecond)
+
+		isHD    bool          // video is the large stream
+		lastAt  time.Duration // of the last frame sent
+		lastNew time.Time     // when it was sent
+		other   videoSource   // the stream to change to at its next key frame
+		opening bool
+		opened  = make(chan videoSource, 1)
+		hdAt    time.Time // not before this
 	)
 	defer tick.Stop()
+	defer func() {
+		if opening {
+			go func() {
+				if v := <-opened; v != nil {
+					v.Close()
+				}
+			}()
+		}
+	}()
+	closeOther := func() {
+		if other != nil {
+			other.Close()
+			other = nil
+		}
+	}
 	end := func() {
+		closeOther()
+		isHD = false
 		if video != nil {
 			video.Close()
 			video = nil
@@ -212,6 +245,20 @@ func (lv *Live) stream(c pushConn, stop <-chan struct{}) error {
 		lv.streaming.Store(false)
 	}
 	defer end()
+	send := func(fs []sdkenc.Frame) error {
+		for _, f := range fs {
+			if f.Key {
+				f.Data = sdkenc.LowDelay(f.Data)
+			}
+			if err := c.WriteBinary(liveMsg(msgVideo, f.Key, f.At, f.Data)); err != nil {
+				return err
+			}
+			frames++
+			lastAt, lastNew = f.At, time.Now()
+			lv.streaming.Store(true)
+		}
+		return nil
+	}
 	for {
 		select {
 		case <-stop:
@@ -240,24 +287,70 @@ func (lv *Live) stream(c pushConn, stop <-chan struct{}) error {
 				retryAt = time.Now().Add(5 * time.Second)
 				continue
 			}
-			video, level, heard, frames = v, &mic.Leveler{}, 0, 0
+			video, level, heard, frames, lastNew = v, &mic.Leveler{}, 0, 0, time.Now()
 		}
 		next, err := video.Next()
+		if err == nil && isHD && time.Since(lastNew) > hdSilence {
+			err = errors.New("no large pictures")
+		}
 		if err != nil {
 			log.Printf("live: video: %v", err)
+			if isHD { // the small stream may still work
+				hdAt = time.Now().Add(30 * time.Second)
+			} else {
+				retryAt = time.Now().Add(5 * time.Second)
+			}
 			end()
-			retryAt = time.Now().Add(5 * time.Second)
 			continue
 		}
-		for _, f := range next {
-			if f.Key {
-				f.Data = sdkenc.LowDelay(f.Data)
+		if err := send(next); err != nil {
+			return err
+		}
+
+		// Change between the small and the large stream without a gap: open the other one, then go over
+		// at a key frame.
+		select {
+		case other = <-opened:
+			opening = false
+			if other == nil {
+				hdAt = time.Now().Add(30 * time.Second)
 			}
-			if err := c.WriteBinary(liveMsg(msgVideo, f.Key, f.At, f.Data)); err != nil {
-				return err
+		default:
+		}
+		if want := wantHD.Load(); want == isHD {
+			closeOther()
+		} else if other == nil && !opening && (!want || time.Now().After(hdAt)) {
+			opening = true
+			go func() {
+				open := followVideo
+				if want {
+					open = followHD
+				}
+				v, err := open()
+				if err != nil {
+					log.Printf("live: video: %v", err)
+					v = nil
+				}
+				opened <- v
+			}()
+		} else if other != nil {
+			fs, err := other.Next()
+			if err != nil {
+				log.Printf("live: video: %v", err)
+				closeOther()
+				hdAt = time.Now().Add(30 * time.Second)
 			}
-			frames++
-			lv.streaming.Store(true)
+			for i, f := range fs {
+				if f.Key && f.At > lastAt-500*time.Millisecond { // not an old one from before
+					video.Close()
+					video, other, isHD, lastNew = other, nil, want, time.Now()
+					log.Printf("live: large pictures: %v at %.1f", isHD, uptime().Seconds())
+					if err := send(fs[i:]); err != nil {
+						return err
+					}
+					break
+				}
+			}
 		}
 		if heard == 0 {
 			if len(next) == 0 {

@@ -114,6 +114,11 @@ Not measured: the bitrate with much motion, whether the Wi-Fi keeps up with it, 
   stack: clip sound came out as pure clipping although all tests passed on the PC. Keep big tables off
   the stack, and run changed packages' tests on the camera too (`go test -c` with the settings in `build.sh`).
 - From sleep, the first video came 16 s after pressing Watch.
+- Visit photos (`agent/full.go`): asking for 2304x1296 makes a key frame at once, so the picture is from 0.1-0.25 s
+  after the request (up to 2 s if the stream already had that size) and is on the card after 0.6-0.8 s, about 140 KB.
+  This also works while somebody watches. During HD live view the photo is 1920x1080.
+- HD (1920x1080) live: 14.9 fps, 790 kbps with a person in view, no lost frames, 1.5 s to switch. The whole
+  camera is at 32% of its processor, against 19% for the small stream. It stays on until the camera sleeps.
 
 ### Clips (built and installed 2026-12-22)
 - `agent/sdkenc/video.go` reads the buffer (layout documented there), `agent/mp4` wraps it, and

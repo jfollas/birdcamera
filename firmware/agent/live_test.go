@@ -193,3 +193,73 @@ func TestLiveSendsVideoOnlyWhileWatched(t *testing.T) {
 	}
 	stopAndWait(t, lv)
 }
+
+// tickVideo gives a frame every 25 ms, with a key frame every 200 ms, until it is told to stop.
+type tickVideo struct {
+	at     time.Duration
+	mark   byte
+	silent *atomic.Bool
+	closed *atomic.Int32
+}
+
+func (v *tickVideo) Close() { v.closed.Add(1) }
+func (v *tickVideo) Next() ([]sdkenc.Frame, error) {
+	if v.silent.Load() {
+		return nil, nil
+	}
+	if v.at == 0 { // the real one starts at a key frame, too
+		v.at = uptime().Truncate(200*time.Millisecond) - 25*time.Millisecond
+	}
+	v.at += 25 * time.Millisecond
+	return []sdkenc.Frame{{Key: v.at%(200*time.Millisecond) == 0, At: v.at, Data: []byte{v.mark}}}, nil
+}
+
+func TestLiveChangesToLargePicturesAndBack(t *testing.T) {
+	withFastLive(t, func() ([]byte, error) { return []byte{0xFF, 0xD8}, nil })
+	var closed atomic.Int32
+	var ok, silent atomic.Bool
+	f0, h0, l0, s0 := followVideo, followHD, latestSound, hdSilence
+	followVideo = func() (videoSource, error) { return &tickVideo{mark: 1, silent: &ok, closed: &closed}, nil }
+	followHD = func() (videoSource, error) {
+		time.Sleep(50 * time.Millisecond)
+		return &tickVideo{mark: 2, silent: &silent, closed: &closed}, nil
+	}
+	latestSound = func() time.Duration { return 0 }
+	hdSilence = 200 * time.Millisecond
+	defer func() { followVideo, followHD, latestSound, hdSilence = f0, h0, l0, s0 }()
+
+	p := &fakePush{in: make(chan string, 4), closed: make(chan struct{})}
+	lv := NewLive(&recUploader{}, true)
+	lv.dial = func() (pushConn, error) { return p, nil }
+	lv.Wake(time.Minute)
+	defer stopAndWait(t, lv)
+	// last says which stream the newest frame is from, after checking that each change was at a key frame.
+	last := func() byte {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for i := 1; i < len(p.out); i++ {
+			if p.out[i][6] != p.out[i-1][6] && p.out[i][1] != 1 {
+				t.Error("changed to a frame that is not a key frame")
+			}
+		}
+		if len(p.out) == 0 {
+			return 0
+		}
+		return p.out[len(p.out)-1][6]
+	}
+	for _, x := range []struct {
+		say  string
+		want byte
+	}{{`{"t":"viewers","n":1}`, 1}, {`{"t":"viewers","n":1,"hd":true}`, 2}, {`{"t":"viewers","n":1,"hd":false}`, 1}, {`{"t":"viewers","n":1,"hd":true}`, 2}} {
+		p.in <- x.say
+		time.Sleep(700 * time.Millisecond)
+		if got := last(); got != x.want {
+			t.Fatalf("after %s: stream %d", x.say, got)
+		}
+	}
+	silent.Store(true) // the large stream dies
+	time.Sleep(600 * time.Millisecond)
+	if got := last(); got != 1 {
+		t.Fatalf("large stream silent: stream %d", got)
+	}
+}

@@ -11,6 +11,9 @@ export const APP_HTML = `<!DOCTYPE html>
 <meta name="color-scheme" content="light" />
 <meta name="theme-color" content="#ffffff" />
 <title>PerchCam</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
+<link rel="icon" href="/favicon.png" type="image/png" sizes="192x192" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Karla:wght@400;700&family=Source+Serif+4:wght@600&display=swap" />
@@ -51,8 +54,7 @@ export const APP_HTML = `<!DOCTYPE html>
   header.top { background: var(--sheet); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 16px; padding-bottom: 16px; }
   .brand { display: flex; align-items: center; gap: 16px; }
-  .emblem { width: 40px; height: 40px; border-radius: 50%; background: var(--primary); color: #fff; display: grid; place-items: center; flex: none; }
-  .emblem .icon { width: 22px; height: 22px; }
+  .emblem { width: 44px; height: 44px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px var(--line); }
   .brand strong { display: block; font: 600 22px/28px var(--serif); }
   .seg { display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--container); border: 1px solid var(--line); }
   .seg > * {
@@ -101,6 +103,7 @@ export const APP_HTML = `<!DOCTYPE html>
     background-repeat: no-repeat;
   }
   .overlay { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 28px; text-align: center; color: var(--stage-muted); background: var(--stage); }
+  .overlay .mascot { width: min(210px, 42%); height: auto; margin-bottom: 6px; }
   .overlay strong { font: 600 22px/28px var(--serif); color: var(--on-stage); }
   /* top right: the camera prints its own clock into the top left of the picture */
   .livetag { position: absolute; top: 18px; right: 18px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: var(--live); color: #fff; }
@@ -133,6 +136,8 @@ export const APP_HTML = `<!DOCTYPE html>
   .more { display: inline-flex; align-items: center; gap: 4px; color: var(--primary); text-decoration: none; }
   .more:hover { text-decoration: underline; }
   .empty { color: var(--ink-2); padding: 8px 0; }
+  .nobody { display: grid; justify-items: center; gap: 8px; padding: 12px 0; text-align: center; }
+  .nobody img { width: 150px; height: auto; }
 
   section.recent { margin-top: 40px; }
   .h-lg { font: 600 28px/34px var(--serif); letter-spacing: -.25px; }
@@ -198,7 +203,8 @@ export const APP_HTML = `<!DOCTYPE html>
     .wrap { padding-left: 16px; padding-right: 16px; }
     .bar { padding-top: 8px; padding-bottom: 8px; gap: 8px; }
     .brand { gap: 8px; } .brand strong { font-size: 18px; line-height: 24px; }
-    .emblem { width: 32px; height: 32px; } .emblem .icon { width: 18px; height: 18px; }
+    .emblem { width: 36px; height: 36px; }
+    .overlay { padding: 10px; gap: 2px; } .overlay .mascot { width: 96px; margin: 0; }
     nav.seg > * { min-height: 36px; padding: 4px 14px; font-size: 12px; }
     .pill { padding: 4px 10px; min-height: 28px; }
     main.wrap { padding-top: 16px; }
@@ -239,7 +245,7 @@ export const APP_HTML = `<!DOCTYPE html>
 <header class="top">
   <div class="wrap bar">
     <div class="brand">
-      <span class="emblem"><svg class="icon" aria-hidden="true"><use href="#i-bird"/></svg></span>
+      <img class="emblem" src="/face.webp" width="40" height="40" alt="" />
       <div><strong>PerchCam</strong><span class="mono" id="deviceName"></span></div>
     </div>
     <nav class="seg" aria-label="Views">
@@ -268,11 +274,12 @@ export const APP_HTML = `<!DOCTYPE html>
         <canvas id="video" role="img" aria-label="Live video from the feeder camera" hidden></canvas>
         <span class="livetag label" id="liveTag" hidden><i></i>Live</span>
         <span class="stale mono" id="staleTag" hidden></span>
-        <div class="overlay" id="overlay"><strong id="ovTitle">Camera is asleep</strong><span id="ovBody">Press Watch to wake it.</span></div>
+        <div class="overlay" id="overlay"><img class="mascot" src="/mascot.webp" width="440" height="440" alt="" /><strong id="ovTitle">Camera is asleep</strong><span id="ovBody">Press Watch to wake it.</span></div>
       </div>
       <div class="row controls">
         <button class="btn watch" id="watchBtn"><svg class="icon" aria-hidden="true"><use id="watchIcon" href="#i-play"/></svg><span id="watchLabel">Watch</span></button>
         <span class="hint" id="watchHint">Watching keeps the camera awake</span>
+        <button class="btn snap" id="hdBtn" aria-pressed="false" aria-label="High definition" title="Sharper picture, uses more battery" hidden>HD</button>
         <button class="btn snap" id="soundBtn" aria-pressed="false" aria-label="Sound" hidden><svg class="icon" aria-hidden="true"><use id="soundIcon" href="#i-mute"/></svg><span id="soundLabel">Sound off</span></button>
         <button class="btn snap" id="snapBtn" aria-label="Snap photo" title="Start watching first" disabled><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg><span>Snap photo</span></button>
       </div>
@@ -387,6 +394,10 @@ export const APP_HTML = `<!DOCTYPE html>
     if (cls) e.className = cls;
     for (var i = 2; i < arguments.length; i++) if (arguments[i] != null) e.append(arguments[i]);
     return e;
+  }
+  function nobody(text) {
+    var i = el("img"); i.src = "/mascot.webp"; i.alt = "";
+    return el("div", "nobody", i, el("p", "empty", text));
   }
   function icon(name) {
     var NS = "http://www.w3.org/2000/svg";
@@ -509,7 +520,7 @@ export const APP_HTML = `<!DOCTYPE html>
     var drawnAt = -1e9, times = [], size = "";
     // The camera's clock against ours: base is the least (arrival - camera time) of late.
     var base = null, low = Infinity, lowBefore = Infinity, lowSince = 0, keep = KEEP_MIN, lateAt = 0, began = 0;
-    var ctx = null, soundOn = false, soundNext = 0;
+    var ctx = null, soundOn = false, soundNext = 0, hd = false;
     var ulaw = new Float32Array(256);
     for (var i = 0; i < 256; i++) {
       var u = ~i & 255, m = (((u & 15) << 3) + 132 << (u >> 4 & 7)) - 132;
@@ -532,6 +543,23 @@ export const APP_HTML = `<!DOCTYPE html>
       ready.forEach(function (f) { f.close(); });
       decoder = null; codec = ""; needKey = true; waiting = []; ready = [];
     }
+    // The old one may still finish its last frames, so that a change of size leaves no gap.
+    function newDecoder(c) {
+      var old = decoder;
+      if (old && old.state === "configured") {
+        old.flush().catch(function () {}).then(function () { if (old.state !== "closed") old.close(); });
+      }
+      codec = c;
+      var d = decoder = new VideoDecoder({
+        output: function (v) {
+          if (!on) { v.close(); return; }
+          ready.push(v);
+          ready.sort(function (a, b) { return a.timestamp - b.timestamp; });
+        },
+        error: function (e) { console.warn("video", e.message); if (decoder === d) { decoder = null; needKey = true; } }
+      });
+      d.configure({ codec: c, optimizeForLatency: true });
+    }
     // "avc1.PPCCLL" from the parameter set at the start of a key frame.
     function codecOf(b) {
       for (var i = 0; i + 6 < Math.min(b.length, 200); i++) {
@@ -545,14 +573,8 @@ export const APP_HTML = `<!DOCTYPE html>
       if (f.key) {
         var c = codecOf(f.data);
         if (!decoder || c !== codec) {
-          reset(); // only frames before this one are lost
           if (!c) return;
-          codec = c;
-          decoder = new VideoDecoder({
-            output: function (v) { ready.push(v); },
-            error: function (e) { console.warn("video", e.message); decoder = null; needKey = true; }
-          });
-          decoder.configure({ codec: c, optimizeForLatency: true });
+          newDecoder(c);
         }
         needKey = false;
       }
@@ -573,7 +595,7 @@ export const APP_HTML = `<!DOCTYPE html>
     }
     function receive(e) {
       if (typeof e.data === "string") return;
-      if (++got === 20) { ws.send("20"); got = 0; }
+      if (++got === 20) { ws.send("20" + (hd ? "h" : "")); got = 0; }
       tries = 0;
       var v = new DataView(e.data), now = performance.now(), t = v.getUint32(2), b = new Uint8Array(e.data, 6);
       clock(t, now);
@@ -610,13 +632,13 @@ export const APP_HTML = `<!DOCTYPE html>
       size = c.width + "×" + c.height;
       if (c.hidden || !live) {
         c.hidden = false; $("frame").hidden = true; $("overlay").hidden = true; $("staleTag").hidden = true;
-        $("soundBtn").hidden = false; setLive(true);
+        $("soundBtn").hidden = false; $("hdBtn").hidden = false; setLive(true);
       }
       if (times.length > 1) $("frameInfo").textContent = size + " · " + Math.round((times.length - 1) * 1000 / (now - times[0])) + " fps";
     }
     function connect() {
       base = null; low = lowBefore = Infinity; lowSince = began = performance.now(); got = 0; soundNext = 0;
-      ws = new WebSocket(location.origin.replace("http", "ws") + "/v1/live/watch?device=" + DEV);
+      ws = new WebSocket(location.origin.replace("http", "ws") + "/v1/live/watch?device=" + DEV + (hd ? "&hd=1" : ""));
       ws.binaryType = "arraybuffer";
       ws.onmessage = receive;
       ws.onclose = function () {
@@ -635,6 +657,12 @@ export const APP_HTML = `<!DOCTYPE html>
       if (ctx) { if (want) ctx.resume(); else ctx.suspend(); }
     }
     $("soundBtn").addEventListener("click", function () { sound(!soundOn); });
+    function setHd(want) {
+      hd = want;
+      $("hdBtn").setAttribute("aria-pressed", String(want));
+      if (ws && ws.readyState === 1) ws.send("0" + (want ? "h" : ""));
+    }
+    $("hdBtn").addEventListener("click", function () { setHd(!hd); });
 
     return {
       // Call these from a click: browsers allow sound only then.
@@ -651,7 +679,7 @@ export const APP_HTML = `<!DOCTYPE html>
         on = false; clearTimeout(retry); cancelAnimationFrame(raf);
         var w = ws; ws = null; if (w) w.close();
         if (ctx) ctx.suspend();
-        reset(); drawnAt = -1e9; $("soundBtn").hidden = true; $("frameInfo").textContent = "";
+        reset(); drawnAt = -1e9; setHd(false); $("hdBtn").hidden = true; $("soundBtn").hidden = true; $("frameInfo").textContent = "";
       },
       fresh: function () { return performance.now() - drawnAt < 3000; }
     };
@@ -735,7 +763,7 @@ export const APP_HTML = `<!DOCTYPE html>
           el("span", "mono", time(v) + " · " + (v.media.clipUrl ? length(v) + " clip" : "Photo"))));
         b.onclick = function () { openVisit(v); };
         return b;
-      }) : [el("p", "empty", "No birds identified yet today.")]);
+      }) : [nobody("No birds identified yet today.")]);
     }).catch(function () {});
   }
   function drawRecent() {

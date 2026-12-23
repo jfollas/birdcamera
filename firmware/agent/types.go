@@ -13,7 +13,8 @@ type MediaRef struct {
 
 type Keyframe struct {
 	MediaRef
-	Sharpness float64 `json:"sharpness,omitempty"`
+	Sharpness float64   `json:"sharpness,omitempty"`
+	Full      *MediaRef `json:"full,omitempty"` // the same moment in full size, a one-picture MP4
 }
 
 type Clip struct {

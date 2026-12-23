@@ -37,8 +37,11 @@ func newFakeCloud() *fakeCloud {
 			var ev Event
 			json.NewDecoder(r.Body).Decode(&ev)
 			f.events[ev.EventID] = ev
-			json.NewEncoder(w).Encode(EventResponse{EventID: ev.EventID, Uploads: map[string]UploadTarget{
-				"keyframe": {Method: "PUT", URL: f.URL + "/up/" + ev.Keyframe.Key}}})
+			ups := map[string]UploadTarget{"keyframe": {Method: "PUT", URL: f.URL + "/up/" + ev.Keyframe.Key}}
+			if ev.Keyframe.Full != nil {
+				ups["full"] = UploadTarget{Method: "PUT", URL: f.URL + "/up/" + ev.Keyframe.Full.Key}
+			}
+			json.NewEncoder(w).Encode(EventResponse{EventID: ev.EventID, Uploads: ups})
 		case strings.HasPrefix(r.URL.Path, "/up/"):
 			f.media[strings.TrimPrefix(r.URL.Path, "/up/")] = int(r.ContentLength)
 		case strings.HasSuffix(r.URL.Path, "/complete"):

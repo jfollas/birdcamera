@@ -45,6 +45,9 @@ func (ev *Event) setStart(id string, start time.Time) {
 	base := ev.DeviceID + "/" + start.Format("2006/01/02") + "/" + ev.EventID
 	if ev.Keyframe != nil {
 		ev.Keyframe.Key = base + "/still.jpg"
+		if ev.Keyframe.Full != nil {
+			ev.Keyframe.Full.Key = base + "/full.mp4"
+		}
 	}
 	if ev.Clip != nil {
 		ev.Clip.Key = base + "/clip.mp4"

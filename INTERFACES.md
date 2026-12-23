@@ -39,7 +39,10 @@ uploaded separately (see §4) and referenced here by key.
   "keyframe": {                                // the still sent to the AI
     "key": "feeder-01/2026/12/21/evt_01JF.../still.jpg",
     "w": 1536, "h": 1536, "bytes": 184320,
-    "sharpness": 0.81                          // 0..1, firmware's focus metric for frame pick
+    "sharpness": 0.81,                         // 0..1, firmware's focus metric for frame pick
+    "full": { "key": "feeder-01/2026/12/21/evt_01JF.../full.mp4", "w": 2304, "h": 1296, "bytes": 140003 }
+                                               // optional: the same moment in full size. The cloud makes
+                                               // the photo from it, or keeps still.jpg if it cannot.
   },
   "clip": {
     "key": "feeder-01/2026/12/21/evt_01JF.../clip.mp4",
@@ -125,6 +128,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 { "eventId": "evt_...",
   "uploads": {                 // presigned PUTs, or relative paths to PUT via the Worker
     "keyframe": { "method": "PUT", "url": "https://.../still.jpg?sig=..." },
+    "full":     { "method": "PUT", "url": "https://.../full.mp4" },   // only if keyframe.full was sent
     "clip":     { "method": "PUT", "url": "https://.../clip.mp4?sig=..." }
   },
   "ttlSeconds": 900 }
@@ -190,12 +194,15 @@ Object passes its messages on unchanged to everybody on `GET /v1/live/watch` (at
   - kind 1: one H.264 frame, Annex B. Flag 1 marks a key frame, which carries its parameter sets, so
     size and codec are never assumed.
   - kind 2: 200 ms of sound, G.711 µ-law, 16 kHz mono.
-- **Cloud → camera:** `{"t":"viewers","n":N}` on connect and at each change. The camera sends video only
+- **Cloud → camera:** `{"t":"viewers","n":N,"hd":bool}` on connect and at each change. The camera sends video only
   while `n` > 0 and JPEGs (`PUT /v1/live`) only while it does not, because each JPEG interrupts the video.
   So a browser without WebCodecs sees no new pictures while somebody else watches the video.
 - **Camera → cloud:** `{"t":"ping"}` every 30 s, answered `{"t":"pong"}`.
-- **Viewer → cloud:** the number of messages received since the last report, as text (`"20"`). A viewer
+- **Viewer → cloud:** the number of messages received since the last report, as text (`"20"`), with an
+  `h` after it (`"20h"`, or `"0h"` at once) while it wants large pictures; `&hd=1` on connect does the same. A viewer
   with more than 120 outstanding gets nothing until it has caught up, then goes on at a key frame.
+- `hd` is true if any viewer wants large pictures; all then get 1920×1080 instead of 640×360. The change comes at a
+  key frame, within about 2 s. The camera cannot stop its large stream again until it sleeps.
 - A new viewer first gets the newest key frame and what followed it.
 
 ---
@@ -217,7 +224,8 @@ Object passes its messages on unchanged to everybody on `GET /v1/live/watch` (at
 ```
 r2://birdcam/
   {deviceId}/{YYYY}/{MM}/{DD}/{eventId}/
-      still.jpg          # full keyframe (what the AI sees, downsized server-side if needed)
+      still.jpg          # the photo: 2000x1124 made from full.mp4, else the camera's own 1280x720
+      full.mp4           # optional: one H.264 key frame, 2304x1296 (1920x1080 while live view is in HD)
       clip.mp4           # event clip with pre-roll
       thumb.jpg          # cloud-generated, for gallery grids
       audio.aac          # optional (phase 5)

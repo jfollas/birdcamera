@@ -2,7 +2,7 @@
 import { Env, EventInput, SCHEMA_VERSION } from "./types";
 import { deviceAuth } from "./auth";
 import { HttpError, json, match, matchRest, nowIso } from "./util";
-import { makeThumbKey, generateThumb } from "./storage";
+import { developFull, generateThumb, makeFullKey, makeThumbKey } from "./storage";
 import { processJob } from "./id";
 
 /** Returns a Response if this request is an ingest route, else null (not ours). */
@@ -91,6 +91,8 @@ async function postEvent(req: Request, env: Env, url: URL): Promise<Response> {
   const clipKey = body.clip?.key;
   if (stillKey) assertOwns(deviceId, stillKey);
   if (clipKey) assertOwns(deviceId, clipKey);
+  // Not stored in the database: its place next to the still is fixed.
+  const fullKey = stillKey && body.keyframe?.full ? makeFullKey(stillKey) : undefined;
 
   // Idempotent (CL-2): a device retry of the same eventId must not duplicate.
   await env.DB.prepare(
@@ -122,6 +124,7 @@ async function postEvent(req: Request, env: Env, url: URL): Promise<Response> {
   const base = url.origin;
   const uploads: Record<string, { method: "PUT"; url: string }> = {};
   if (stillKey) uploads.keyframe = { method: "PUT", url: `${base}/v1/upload/${stillKey}` };
+  if (fullKey) uploads.full = { method: "PUT", url: `${base}/v1/upload/${fullKey}` };
   if (clipKey) uploads.clip = { method: "PUT", url: `${base}/v1/upload/${clipKey}` };
 
   return json({ eventId: body.eventId, uploads, ttlSeconds: 900 });
@@ -157,7 +160,7 @@ async function completeEvent(req: Request, env: Env, eventId: string): Promise<R
   let thumbKey: string | null = null;
   if (row.still_key) {
     thumbKey = makeThumbKey(row.still_key);
-    await generateThumb(env, row.still_key, thumbKey);
+    if (!(await developFull(env, row.still_key, thumbKey))) await generateThumb(env, row.still_key, thumbKey);
   }
 
   await env.DB.prepare(`UPDATE visits SET status='queued', thumb_key=? WHERE event_id=?`)

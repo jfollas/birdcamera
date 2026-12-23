@@ -29,7 +29,14 @@ type SDKCapturer struct {
 
 func (s *SDKCapturer) Capture(dir string, preRollMs int) (*Keyframe, *Clip, error) {
 	up := uptime()
-	kf, err := captureStill(dir)
+	full, fullErr := captureFull(dir)
+	if fullErr != nil {
+		log.Printf("photo: no full size: %v", fullErr)
+	}
+	kf, err := captureStill(dir) // in case the cloud cannot use the other
+	if kf != nil {
+		kf.Full = full
+	}
 	if err != nil || s.cfg.ClipS == 0 {
 		return kf, nil, err
 	}

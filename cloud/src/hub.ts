@@ -28,6 +28,9 @@ const CHIP = "chip"; // socket tag
 const CHIP_AUTH_MS = 15_000; // a chip socket that has not logged in by then is dropped
 const MAX_CHIP_MSG = 4096;
 
+// Nothing stored here is worth holding up the video for: without this, all outgoing messages wait until
+// the storage confirms each write.
+const LAZY = { allowUnconfirmed: true };
 const CAM = "cam"; // socket tag: the camera's stream
 const VIEWER = "viewer"; // socket tag
 const VIDEO = 1; // first byte of a stream message; the second is 1 for a key frame
@@ -46,7 +49,7 @@ interface ChipState {
 export class DeviceHub implements DurableObject {
   // Kept in memory only: while a stream runs the object is not evicted.
   private sinceKey: ArrayBuffer[] = []; // the newest key frame and what followed, for new viewers
-  private behind = new Map<WebSocket, { n: number; skip: boolean }>();
+  private behind = new Map<WebSocket, { n: number; skip: boolean; hd: boolean }>();
 
   constructor(private state: DurableObjectState, private env: Env) {}
 
@@ -82,7 +85,7 @@ export class DeviceHub implements DurableObject {
     if (this.state.getWebSockets(VIEWER).length >= MAX_VIEWERS) return new Response("too many viewers", { status: 503 });
     const pair = new WebSocketPair();
     this.state.acceptWebSocket(pair[1], [VIEWER]);
-    this.behind.set(pair[1], { n: this.sinceKey.length, skip: false });
+    this.behind.set(pair[1], { n: this.sinceKey.length, skip: false, hd: new URL(req.url).searchParams.has("hd") });
     for (const m of this.sinceKey) pair[1].send(m); // a picture at once, not at the next key frame
     this.tellCamera();
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -94,10 +97,12 @@ export class DeviceHub implements DurableObject {
   }
 
   private tellViewers(cam: WebSocket, gone?: WebSocket): void {
-    const n = this.state.getWebSockets(VIEWER).filter((ws) => ws !== gone && ws.readyState === WebSocket.OPEN).length;
+    const viewers = this.state.getWebSockets(VIEWER).filter((ws) => ws !== gone && ws.readyState === WebSocket.OPEN);
+    const n = viewers.length;
+    const hd = viewers.some((ws) => this.behind.get(ws)?.hd); // one stream for all: the best anybody wants
     if (!n) this.sinceKey = [];
     try {
-      cam.send(JSON.stringify({ t: "viewers", n }));
+      cam.send(JSON.stringify({ t: "viewers", n, hd }));
     } catch {
       // the camera has gone; it is told again when it is back
     }
@@ -119,7 +124,7 @@ export class DeviceHub implements DurableObject {
     }
     for (const v of viewers) {
       let b = this.behind.get(v);
-      if (!b) this.behind.set(v, (b = { n: 0, skip: true }));
+      if (!b) this.behind.set(v, (b = { n: 0, skip: true, hd: false }));
       // A slow connection gets nothing until it has caught up, then goes on at a key frame.
       if (b.n > MAX_BEHIND) b.skip = true;
       else if (b.skip && key && b.n < MAX_BEHIND / 4) b.skip = false;
@@ -133,12 +138,18 @@ export class DeviceHub implements DurableObject {
     }
   }
 
-  // A viewer says now and then how many messages it has received since the last time.
+  // A viewer says now and then how many messages it has received since the last time, with an "h" if it
+  // wants large pictures.
   private viewerMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    const got = typeof message === "string" && message.length < 8 ? Number(message) : NaN;
-    if (!(got >= 0)) return this.drop(ws);
-    const b = this.behind.get(ws);
-    if (b) b.n = Math.max(b.n - got, 0);
+    const m = typeof message === "string" && /^(\d{1,6})(h?)$/.exec(message);
+    if (!m) return this.drop(ws);
+    const b = this.behind.get(ws) ?? { n: 0, skip: true, hd: false };
+    this.behind.set(ws, b);
+    b.n = Math.max(b.n - Number(m[1]), 0);
+    if (b.hd !== !!m[2]) {
+      b.hd = !!m[2];
+      this.tellCamera();
+    }
   }
 
   // True if it was a stream socket.
@@ -187,6 +198,9 @@ export class DeviceHub implements DurableObject {
       }
       c.authed = true;
       ws.send(JSON.stringify({ method: "AUTH_RESPONSE", code: 0 }));
+      // Asked for while the chip was reconnecting, for example after a deploy, which cuts its connection.
+      const q = await this.state.storage.list<Wake>({ prefix: QUEUE_PREFIX });
+      if ([...q.values()].some((w) => w.exp > Date.now())) ws.send(JSON.stringify({ method: "WAKE_UP" }));
     } else if (!c.authed) {
       return this.drop(ws);
     }
@@ -230,7 +244,7 @@ export class DeviceHub implements DurableObject {
     const client = pair[0];
     const server = pair[1];
     this.state.acceptWebSocket(server);
-    await this.state.storage.put("connectedAt", Date.now());
+    await this.state.storage.put("connectedAt", Date.now(), LAZY);
     await this.flush(server);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -244,7 +258,7 @@ export class DeviceHub implements DurableObject {
       drop.push(key);
       if (w.exp > now) this.trySend(ws, w);
     }
-    if (drop.length) await this.state.storage.delete(drop);
+    if (drop.length) await this.state.storage.delete(drop, LAZY);
   }
 
   private trySend(ws: WebSocket, w: Wake): boolean {
@@ -268,7 +282,7 @@ export class DeviceHub implements DurableObject {
     if (live.length && live.some((ws) => this.trySend(ws, w))) {
       return json({ deviceConnected: true, delivered: true, queued: false, waking: false, id: w.id });
     }
-    await this.state.storage.put(QUEUE_PREFIX + Date.now().toString().padStart(14, "0") + ":" + w.id, w);
+    await this.state.storage.put(QUEUE_PREFIX + Date.now().toString().padStart(14, "0") + ":" + w.id, w, LAZY);
     await this.trim();
     const waking = this.wakeChip(); // after queueing, so the camera finds the wake when it connects
     return json({ deviceConnected: false, delivered: false, queued: true, waking, id: w.id });
@@ -276,7 +290,7 @@ export class DeviceHub implements DurableObject {
 
   private async trim(): Promise<void> {
     const keys = [...(await this.state.storage.list({ prefix: QUEUE_PREFIX })).keys()];
-    if (keys.length > MAX_QUEUE) await this.state.storage.delete(keys.slice(0, keys.length - MAX_QUEUE));
+    if (keys.length > MAX_QUEUE) await this.state.storage.delete(keys.slice(0, keys.length - MAX_QUEUE), LAZY);
   }
 
   private async state_(): Promise<Response> {
@@ -308,7 +322,7 @@ export class DeviceHub implements DurableObject {
     const tags = this.state.getTags(ws);
     if (tags.includes(CAM)) return this.camMessage(ws, message);
     if (tags.includes(VIEWER)) return this.viewerMessage(ws, message);
-    await this.state.storage.put("lastSeen", Date.now());
+    await this.state.storage.put("lastSeen", Date.now(), LAZY);
     if (typeof message !== "string") return;
     let m: { t?: string; fw?: unknown; uptimeS?: unknown };
     try {
@@ -317,7 +331,7 @@ export class DeviceHub implements DurableObject {
       return;
     }
     if (m.t === "hello") {
-      await this.state.storage.put("hello", { fw: String(m.fw ?? ""), uptimeS: Number(m.uptimeS ?? 0), at: Date.now() });
+      await this.state.storage.put("hello", { fw: String(m.fw ?? ""), uptimeS: Number(m.uptimeS ?? 0), at: Date.now() }, LAZY);
       await this.flush(ws); // in case a wake queued between accept() and hello
     } else if (m.t === "ping") {
       try {
@@ -329,7 +343,7 @@ export class DeviceHub implements DurableObject {
   }
 
   async webSocketClose(ws: WebSocket, code: number, _reason: string, _clean: boolean): Promise<void> {
-    if (!this.streamGone(ws) && !ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
+    if (!this.streamGone(ws) && !ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now(), LAZY);
     try {
       ws.close(code < 1000 || code > 4999 ? 1000 : code);
     } catch {
@@ -338,6 +352,6 @@ export class DeviceHub implements DurableObject {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    if (!this.streamGone(ws) && !ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
+    if (!this.streamGone(ws) && !ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now(), LAZY);
   }
 }

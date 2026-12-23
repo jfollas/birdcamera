@@ -70,7 +70,7 @@ async function watch(req: Request, env: Env, url: URL): Promise<Response> {
   const device = url.searchParams.get("device") ?? "feeder-01";
   if (!/^[\w-]{1,64}$/.test(device)) throw new HttpError(400, "bad_device");
   const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(device));
-  return stub.fetch(new Request("https://hub/watch", { headers: { Upgrade: "websocket" } }));
+  return stub.fetch(new Request("https://hub/watch" + (url.searchParams.has("hd") ? "?hd=1" : ""), { headers: { Upgrade: "websocket" } }));
 }
 
 /** The latest near-live snapshot the camera pushed (INTERFACES §6a). 204 when there is none yet.

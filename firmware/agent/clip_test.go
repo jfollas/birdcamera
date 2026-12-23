@@ -56,3 +56,27 @@ func TestUploadWithoutItsClip(t *testing.T) {
 		t.Errorf("sent %+v", got)
 	}
 }
+
+func TestUploadFullPhoto(t *testing.T) {
+	for _, size := range []int{0, 7} { // empty after a power cut, or whole
+		cloud := newFakeCloud()
+		cfg, sp, _ := setup(t)
+		cfg.CloudURL = cloud.URL
+		id := eventIDAt(time.Now())
+		dir, _ := sp.NewEventDir(id)
+		os.WriteFile(filepath.Join(dir, "still.jpg"), []byte("jpg"), 0o644)
+		os.WriteFile(filepath.Join(dir, "full.mp4"), make([]byte, size), 0o644)
+		ev := &spooledEvent{Event: Event{DeviceID: cfg.DeviceID, Keyframe: &Keyframe{Full: &MediaRef{W: fullW}}}}
+		ev.setStart(id, time.Now())
+		if err := sp.Finalize(id, ev); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.uploadOne(NewClient(cfg), id); err != nil {
+			t.Fatal(err)
+		}
+		if got := cloud.media[filepath.Dir(ev.Keyframe.Key)+"/full.mp4"]; got != size {
+			t.Errorf("uploaded %d bytes of %d", got, size)
+		}
+		cloud.Close()
+	}
+}

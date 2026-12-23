@@ -1,6 +1,6 @@
 // ID pipeline — Queue consumer (INTERFACES.md §7, cloud SPEC §3.2). Pluggable backend.
 import { Env, IdJob, IdStatus, SpeciesGuess } from "./types";
-import { downsizeForModel } from "./storage";
+import { downsizeForModel, makeThumbKey } from "./storage";
 
 export async function processJob(env: Env, job: IdJob): Promise<void> {
   const buf = await downsizeForModel(env, job.stillKey);
@@ -9,10 +9,14 @@ export async function processJob(env: Env, job: IdJob): Promise<void> {
     return;
   }
 
-  // 1) Free Workers AI gate: short-circuit obvious non-bird frames.
-  if (env.GATE_MODEL && !(await birdLikely(env, buf))) {
-    await finish(env, job, "no_bird", [], undefined, "workers-ai");
-    return;
+  // 1) Free Workers AI gate: short-circuit obvious non-bird frames. The model works at 224x224, so the
+  // thumbnail will do and costs far less processor time to pass on.
+  if (env.GATE_MODEL) {
+    const thumb = await env.BUCKET.get(makeThumbKey(job.stillKey));
+    if (!(await birdLikely(env, thumb ? await thumb.arrayBuffer() : buf))) {
+      await finish(env, job, "no_bird", [], undefined, "workers-ai");
+      return;
+    }
   }
 
   // 2) Species ID via the configured backend.

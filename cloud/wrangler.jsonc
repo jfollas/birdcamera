@@ -21,6 +21,9 @@
     "RARE_SPECIES": "" // comma-separated speciesId slugs flagged "rare"
   },
 
+  // Icons and the mascot. Everything else goes to the Worker.
+  "assets": { "directory": "public" },
+
   // Daily cleanup of old visits (src/storage.ts purgeOldVisits)
   "triggers": { "crons": ["17 9 * * *"] },
 
@@ -47,6 +50,9 @@
   "services": [{ "binding": "SHARES", "service": "shared-pages", "entrypoint": "Shares" }],
 
   "ai": { "binding": "AI" },
+
+  // Turns the camera's full-size video frames into JPEGs. Without it, visits keep the smaller photo.
+  "media": { "binding": "MEDIA" },
 
   // Per-camera WebSocket link + wake queue (src/hub.ts). SQLite-backed DO -> free-plan eligible.
   "durable_objects": {

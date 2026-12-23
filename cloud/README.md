@@ -25,7 +25,7 @@ src/index.ts          entry: fetch router (no queue consumer — ID is inline)
 src/ingest.ts         device routes: /v1/events, /v1/upload, /v1/complete (runs ID), /v1/config, /v1/heartbeat
 src/api.ts            client routes (behind Access): events, species, stats, devices, media, live
 src/id.ts             processJob(): Workers AI gate + Haiku/local species ID (called inline from /complete)
-src/storage.ts        R2 thumb/downsize (TODO: Cloudflare Images for real resizing)
+src/storage.ts        R2: photo and thumbnail from the full-size frame (Media binding), deletion
 src/auth.ts           device bearer token (KV) + Access user
 ```
 
@@ -69,9 +69,10 @@ by a separate Worker, `shared-pages`, on its own hostname; it is not in this rep
 `services` from `wrangler.jsonc` to run without sharing. A shared visit is not cleaned up while its link lasts.
 
 ## Notes / TODO
-- **Images**: `src/storage.ts` currently passthrough-copies the thumbnail and sends the full
-  still to Haiku. Enable Cloudflare Images + an `images` binding to resize (thumb ~320px,
-  model input ≤768px) and cut token cost.
+- **Photos**: the camera cannot make a JPEG larger than 640x360 worth of detail, so it also sends one key
+  frame of its 2304x1296 stream (`full.mp4`). The `media` binding turns that into the photo and the thumbnail.
+  Cloudflare's limit is 2000 pixels, so the photo is 2000x1124; the frame itself stays in R2 until the visit is
+  deleted. Without the binding, or if converting fails, the camera's own photo is used.
 - **Access**: client routes verify the signed `Cf-Access-Jwt-Assertion` token (`src/auth.ts`). They need
   `npx wrangler secret put ACCESS_TEAM_URL` (`https://<team>.cloudflareaccess.com`) and `ACCESS_AUD`
   (the application's audience tag); without them every client route answers 500. The email header

@@ -10,6 +10,7 @@ export interface Env {
   STATE: KVNamespace; // small hot state: per-device config override, heartbeat cache
   DEVICE_HUB: DurableObjectNamespace; // per-camera WebSocket link + wake queue (hub.ts)
   AI: Ai;
+  MEDIA?: MediaBinding; // turns full-size video frames into JPEGs (storage.ts); optional
   SHARES?: ShareService; // public links (share.ts); optional
   // vars
   SCHEMA_VERSION: string;
@@ -40,7 +41,7 @@ export interface EventInput {
   durationMs?: number;
   trigger?: string;
   zone?: string;
-  keyframe?: MediaRef & { sharpness?: number };
+  keyframe?: MediaRef & { sharpness?: number; full?: MediaRef };
   clip?: MediaRef & { codec?: string; fps?: number; preRollMs?: number };
   audio?: { present: boolean; key?: string };
   device?: {
