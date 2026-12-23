@@ -142,6 +142,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `PUT` | `/v1/events/{eventId}/share` | create or renew a public link (`{"tz":"America/New_York"}` for the day shown); returns the visit with `share: {url, until}` |
 | `DELETE` | `/v1/events/{eventId}/share` | end the link at once |
 | `DELETE` | `/v1/events/{eventId}` | delete a visit and its media for good |
+| `POST` | `/v1/events/bulk` | `{"ids":[…up to 50], "action":"keep"\|"unkeep"\|"delete"}`; ids that are gone are skipped |
 | `GET` | `/v1/summary?device=&since=` | counts for the app: since `since` (start of the user's day), and the whole gallery |
 | `GET` | `/v1/events/{eventId}` | one visit record (§3) |
 | `GET` | `/v1/species` | life-list: every species seen + counts + first/last seen |

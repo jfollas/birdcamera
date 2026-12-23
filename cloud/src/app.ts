@@ -191,6 +191,14 @@ export const APP_HTML = `<!DOCTYPE html>
   .set h3 { font: 700 15px/20px var(--sans); } .set p { margin-top: 2px; color: var(--ink-2); max-width: 46ch; }
   .set .seg > * { padding: 4px 14px; letter-spacing: .2px; text-transform: none; white-space: nowrap; }
   .alerts { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; } .alerts .seg button:disabled { cursor: default; }
+  .bulk { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 4; display: flex; align-items: center; justify-content: center; gap: 8px; max-width: calc(100vw - 16px); padding: 10px 14px; background: var(--sheet); border: 1px solid var(--line); border-radius: 28px; box-shadow: 0 8px 28px rgba(19, 30, 25, .22); }
+  .bulk .count { font-weight: 700; padding: 0 6px; white-space: nowrap; } .bulk button { white-space: nowrap; } .bulk button:disabled { opacity: .45; }
+  body.selecting .toast { bottom: 96px; } body.selecting #viewGallery { padding-bottom: 96px; }
+  .tick { display: none; position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #fff; background: rgba(23, 43, 36, .45); color: #fff; align-items: center; justify-content: center; }
+  .tick svg { visibility: hidden; }
+  .selecting .grid .tick { display: flex; } .selecting .grid .card { cursor: pointer; user-select: none; -webkit-user-select: none; } .selecting .grid .acts { display: none; }
+  .grid .card.on { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary); } .grid .card.on .tick { background: var(--primary); } .grid .card.on .tick svg { visibility: visible; }
+  #grid { overflow-anchor: none; } /* checkNew keeps the place itself */
   .set input { width: 200px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--outline); border-radius: 10px; background: var(--low); color: var(--ink); font: 400 16px/20px var(--sans); }
 
   dialog { width: min(960px, calc(100vw - 24px)); max-width: none; padding: 16px; border: 1px solid var(--primary-container); border-radius: 16px; background: var(--stage); color: var(--on-stage); }
@@ -222,6 +230,8 @@ export const APP_HTML = `<!DOCTYPE html>
     .brand { gap: 8px; } .brand strong { font-size: 18px; line-height: 24px; }
     .emblem { width: 36px; height: 36px; }
     .overlay { padding: 10px; gap: 2px; } .overlay .mascot { width: 96px; margin: 0; }
+    .bulk { width: calc(100vw - 16px); flex-wrap: wrap; border-radius: 20px; } .bulk .count { flex-basis: 100%; text-align: center; } .bulk button { flex: 1; justify-content: center; padding-left: 8px; padding-right: 8px; }
+    body.selecting .toast { bottom: 128px; } body.selecting #viewGallery { padding-bottom: 128px; }
     nav.seg { gap: 0; } nav.seg > * { min-height: 36px; padding: 4px 9px; font-size: 11px; letter-spacing: .3px; }
     .settings section { padding: 4px 16px; } .set { flex-direction: column; align-items: stretch; gap: 12px; }
     .set .seg { display: flex; flex-wrap: wrap; border-radius: 22px; } .alerts { align-items: stretch; } .set .seg > * { flex: 1; justify-content: center; padding: 4px 4px; } .set input { flex: 1; width: auto; min-width: 0; }
@@ -259,6 +269,7 @@ export const APP_HTML = `<!DOCTYPE html>
   <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-keep" viewBox="0 0 24 24"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></symbol>
   <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 1H8a2 2 0 0 1-2-1L5 6M10 11v6M14 11v6"/></symbol>
 </svg>
 
@@ -345,7 +356,7 @@ export const APP_HTML = `<!DOCTYPE html>
       <h1 class="display">Photos &amp; Clips</h1>
       <p id="retention" style="color:var(--ink-2);margin-top:4px"></p>
     </div>
-    <div class="desk"><div class="seg" id="mediaTabs" role="group" aria-label="Photos or clips"></div></div>
+    <div class="row"><button class="chip label" id="selectBtn" aria-pressed="false">Select</button><div class="desk"><div class="seg" id="mediaTabs" role="group" aria-label="Photos or clips"></div></div></div>
   </div>
   <div class="desk"><div class="filters row between wraps">
     <div class="row wraps" id="speciesChips" role="group" aria-label="Species"></div>
@@ -357,6 +368,13 @@ export const APP_HTML = `<!DOCTYPE html>
   <div class="phone row scroll" id="phoneChips" role="group" aria-label="Filter"></div>
   <div class="grid" id="grid"></div>
   <div class="foot"><p class="empty" id="gridNote" role="status"></p><button class="btn" id="moreBtn" hidden>Load more</button></div>
+  <div class="bulk" id="bulk" role="toolbar" aria-label="Selected visits" hidden>
+    <span class="count" id="bulkCount" role="status"></span>
+    <button class="chip label" id="bulkAll"></button>
+    <button class="chip label" id="bulkKeep"><svg class="icon s" aria-hidden="true"><use href="#i-keep"/></svg><span></span></button>
+    <button class="del label" id="bulkDel"><svg class="icon s" aria-hidden="true"><use href="#i-trash"/></svg><span></span></button>
+    <button class="chip label" id="bulkDone">Done</button>
+  </div>
 </main>
 
 <main class="wrap" id="viewSettings" hidden>
@@ -858,18 +876,22 @@ export const APP_HTML = `<!DOCTYPE html>
   $("birdsBtn").onclick = function () { want.birds = !want.birds; filter(); };
   function filter() { drawFilters(); loadGallery(false); }
 
-  function loadGallery(more) {
-    var mine = ++request; // a newer request makes this one's answer worthless
+  function galleryQuery() {
     var q = "/v1/events?device=" + DEV + "&limit=24";
     if (want.media !== "all") q += "&media=" + want.media;
     if (want.species !== "all") q += "&species=" + encodeURIComponent(want.species);
     if (want.kept) q += "&kept=1";
     if (want.birds) q += "&birds=1";
+    return q;
+  }
+  function loadGallery(more) {
+    var mine = ++request; // a newer request makes this one's answer worthless
+    var q = galleryQuery();
     if (more && cursor) q += "&cursor=" + encodeURIComponent(cursor);
     $("moreBtn").disabled = true;
     return getJson(q).then(function (d) {
       if (mine !== request) return;
-      if (!more) { items = []; $("grid").replaceChildren(); }
+      if (!more) { items = []; $("grid").replaceChildren(); clearPicks(); }
       cursor = d.nextCursor;
       d.items.forEach(function (v) { items.push(v); $("grid").append(galleryCard(v)); });
       gridNote();
@@ -884,6 +906,7 @@ export const APP_HTML = `<!DOCTYPE html>
     $("gridNote").textContent = items.length ? (cursor ? "" : plural(items.length, "item")) :
       totals.total ? "Nothing matches these filters." : "No photos or clips yet.";
     $("moreBtn").hidden = !cursor; $("moreBtn").disabled = false;
+    drawBulk();
   }
   $("moreBtn").onclick = function () { loadGallery(true); };
 
@@ -891,6 +914,7 @@ export const APP_HTML = `<!DOCTYPE html>
     var clip = !!v.media.clipUrl, name = title(v);
     var pic = el("button", "pic", thumb(v), el("span", "tag tl label", clip ? "Clip" : "Photo"));
     pic.setAttribute("aria-label", (clip ? "Play " : "View ") + name + ", " + day(v) + " " + time(v));
+    pic.append(el("span", "tick", icon("check")));
     if (clip) { var t = el("span", "tag br mono", icon("play"), length(v)); t.style.color = "var(--on-stage)"; pic.append(t); }
     pic.onclick = function () { openVisit(v); };
 
@@ -938,13 +962,144 @@ export const APP_HTML = `<!DOCTYPE html>
         del.disabled = false; toast("Could not delete it. Try again.");
       });
     };
-    function remove() { card.remove(); items = items.filter(function (x) { return x !== v; }); gridNote(); }
+    function remove() { gone[v.eventId] = true; delete picks[v.eventId]; card.remove(); items = items.filter(function (x) { return x !== v; }); gridNote(); }
 
     var card = el("article", "card", pic, el("div", "txt",
       el("div", "row between", el("div", "", el("h2", isBird(v) ? "" : "none", name), el("div", "mono", day(v) + " · " + time(v))), state),
       el("div", "acts", el("div", "row", keep, share), del)));
+    // While selecting, a press anywhere on the card picks it.
+    card.addEventListener("click", function (e) {
+      if (!selecting) return;
+      e.stopPropagation(); e.preventDefault(); pick(v, e.shiftKey);
+    }, true);
+    v.card = card; v.remove = remove; v.pic = pic;
+    markPick(v);
     return card;
   }
+
+  // ---- select many: keep or delete them together --------------------------
+  var selecting = false, picks = {}, lastPick = null, bulkBusy = false, sureTimer;
+  function picked() { return items.filter(function (v) { return picks[v.eventId]; }); }
+  function markPick(v) {
+    var on = selecting && !!picks[v.eventId];
+    v.card.classList.toggle("on", on);
+    if (selecting) v.pic.setAttribute("aria-pressed", String(on)); else v.pic.removeAttribute("aria-pressed");
+  }
+  function calmBulk() { clearTimeout(sureTimer); $("bulkDel").classList.remove("sure"); }
+  function drawBulk() {
+    var list = picked(), n = list.length, all = n > 0 && n === items.length, sure = $("bulkDel").classList.contains("sure");
+    var kept = list.filter(function (v) { return v.keep; }).length;
+    $("bulk").hidden = !selecting; document.body.classList.toggle("selecting", selecting);
+    $("selectBtn").setAttribute("aria-pressed", String(selecting));
+    $("bulkCount").textContent = n ? n + " selected" : "Select visits";
+    $("bulkAll").textContent = all ? "Select none" : "Select all " + items.length; $("bulkAll").disabled = bulkBusy || !items.length;
+    $("bulkKeep").lastElementChild.textContent = n && kept === n ? "Stop keeping" : "Keep"; $("bulkKeep").disabled = bulkBusy || !n;
+    $("bulkDel").lastElementChild.textContent = sure ? "Delete " + n + " for good?" + (kept ? " (" + kept + " kept)" : "") : "Delete"; $("bulkDel").disabled = bulkBusy || !n;
+  }
+  function clearPicks() { picks = {}; lastPick = null; calmBulk(); items.forEach(markPick); drawBulk(); }
+  function setSelecting(on) { if (bulkBusy) return; selecting = on; clearPicks(); }
+  function pick(v, range) {
+    if (bulkBusy) return;
+    var on = !picks[v.eventId], from = range && lastPick ? items.indexOf(lastPick) : -1, to = items.indexOf(v);
+    if (from < 0) from = to; else on = true; // with Shift: everything in between too
+    items.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(function (x) {
+      if (on) picks[x.eventId] = true; else delete picks[x.eventId];
+      markPick(x);
+    });
+    lastPick = v; calmBulk(); drawBulk();
+  }
+  // Fifty at a time, one after the other. What was done stays done if a later part fails.
+  function bulkSend(list, action, each) {
+    if (!list.length) return Promise.resolve();
+    var part = list.slice(0, 50);
+    return send("POST", "/v1/events/bulk", { action: action, ids: part.map(function (v) { return v.eventId; }) })
+      .then(function (d) { each(part, d); return bulkSend(list.slice(50), action, each); });
+  }
+  function runBulk(action, each, done) {
+    var list = picked();
+    bulkBusy = true; calmBulk(); drawBulk();
+    bulkSend(list, action, each).then(function () { toast(done(list.length)); }, function () { toast("Not everything worked. Try again with the rest."); })
+      .then(function () { bulkBusy = false; drawBulk(); refresh(!!items.length); });
+  }
+  $("selectBtn").onclick = function () { setSelecting(!selecting); };
+  $("bulkDone").onclick = function () { setSelecting(false); $("selectBtn").focus(); };
+  $("bulkAll").onclick = function () {
+    var on = picked().length < items.length;
+    picks = {}; lastPick = null;
+    items.forEach(function (v) { if (on) picks[v.eventId] = true; markPick(v); });
+    calmBulk(); drawBulk();
+  };
+  $("bulkKeep").onclick = function () {
+    var on = !picked().every(function (v) { return v.keep; });
+    runBulk(on ? "keep" : "unkeep", function (part, d) {
+      var by = {}; d.items.forEach(function (n) { by[n.eventId] = n; });
+      part.forEach(function (v) {
+        var n = by[v.eventId];
+        if (!n || (want.kept && !n.keep)) return v.remove(); // deleted elsewhere, or no longer in this list
+        v.keep = n.keep; v.purgeAt = n.purgeAt; v.redraw(); delete picks[v.eventId]; markPick(v);
+      });
+    }, function (n) { return on ? plural(n, "visit") + " kept" : plural(n, "visit") + " no longer kept"; });
+  };
+  $("bulkDel").onclick = function () {
+    if (!this.classList.contains("sure")) {
+      this.classList.add("sure"); drawBulk();
+      clearTimeout(sureTimer); sureTimer = setTimeout(function () { calmBulk(); drawBulk(); }, 5000);
+      return;
+    }
+    runBulk("delete", function (part) { part.forEach(function (v) { v.remove(); }); }, function (n) { return plural(n, "visit") + " deleted"; });
+  };
+  addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && selecting && !document.querySelector("dialog[open]")) setSelecting(false);
+  });
+
+  // ---- new visits show up by themselves -----------------------------------
+  var gone = {}, lastSeen = null;
+  function look(v) { return [v.eventId, v.id.status, v.media.thumbUrl, title(v)].join("|"); } // what a card shows
+  function checkNew() {
+    if (document.hidden || !$("viewSettings").hidden) return;
+    getJson("/v1/events?device=" + DEV + "&limit=12").then(function (d) {
+      var now = d.items.map(look).join();
+      if (now === lastSeen) return;
+      lastSeen = now;
+      loadSummary(); loadRecent();
+      if (!$("viewGallery").hidden) mergeGallery();
+    }).catch(function () {});
+  }
+  // Bring the first page up to date card by card, so that nothing else on the page is disturbed.
+  function mergeGallery() {
+    var mine = request;
+    getJson(galleryQuery()).then(function (d) {
+      if (mine !== request) { lastSeen = null; return; } // the filters changed meanwhile: look again
+      // Keep what the reader is looking at where it is.
+      var anchor = items.filter(function (v) { return v.card.getBoundingClientRect().top >= 0; })[0];
+      var top = anchor && scrollY > 0 ? anchor.card.getBoundingClientRect().top : null;
+      var fresh = {}, last = d.items.length && d.items[d.items.length - 1].eventId;
+      // Older ones than those shown come with "Load more", unless there is no more after this page.
+      var restart = !items.length || !d.nextCursor, end = restart ? "" : items[items.length - 1].eventId;
+      d.items.forEach(function (v) {
+        fresh[v.eventId] = true;
+        if (gone[v.eventId] || v.eventId < end) return;
+        var i = 0;
+        while (i < items.length && items[i].eventId > v.eventId) i++;
+        var old = items[i] && items[i].eventId === v.eventId ? items[i] : null;
+        if (old && look(old) === look(v)) return;
+        if (old && old.card.contains(document.activeElement)) { lastSeen = null; return; } // in use: next time
+        var card = galleryCard(v);
+        if (old) { old.card.replaceWith(card); if (anchor === old) anchor = v; items[i] = v; }
+        else { $("grid").insertBefore(card, items[i] ? items[i].card : null); items.splice(i, 0, v); }
+      });
+      // Deleted on another device.
+      items = items.filter(function (v) {
+        if (fresh[v.eventId] || (d.nextCursor && v.eventId < last)) return true;
+        delete picks[v.eventId]; v.card.remove(); return false;
+      });
+      if (restart) cursor = d.nextCursor;
+      gridNote();
+      if (top != null && anchor.card.isConnected) scrollBy(0, anchor.card.getBoundingClientRect().top - top);
+    }).catch(function () { lastSeen = null; });
+  }
+  setInterval(checkNew, 10000);
+  document.addEventListener("visibilitychange", checkNew);
 
   // ---- visit viewer: the clip if there is one, else the photo -------------
   function openVisit(v) {
@@ -1166,6 +1321,7 @@ export const APP_HTML = `<!DOCTYPE html>
       openFromAlert(id);
     }
     var view = location.hash === "#gallery" ? "Gallery" : location.hash === "#settings" ? "Settings" : "Live";
+    if (view !== "Gallery" && selecting) setSelecting(false);
     if (view !== "Live" && watching) setWatching(false); // the picture is out of sight, so let the camera sleep
     ["Live", "Gallery", "Settings"].forEach(function (v) {
       $("view" + v).hidden = v !== view;

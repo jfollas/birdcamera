@@ -16,6 +16,7 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   if (method === "GET" && p.startsWith("/v1/media/")) return getMedia(req, env, url);
 
   if (method === "GET" && p === "/v1/events") return listEvents(req, env, url);
+  if (method === "POST" && p === "/v1/events/bulk") return bulkEvents(req, env);
   {
     const m = match("/v1/events/:id", p);
     if (method === "GET" && m) return getEvent(req, env, url, m.id);
@@ -143,6 +144,16 @@ function mediaUrl(origin: string, key: string | null): string | undefined {
   return key ? `${origin}/v1/media/${key}` : undefined;
 }
 
+function sharedUntil(row: VisitRow): number {
+  return row.share_url && row.share_until && row.share_until > Date.now() ? row.share_until : 0;
+}
+
+/** When the cleanup may delete it: not while kept or shared. */
+function purgeAt(env: Env, row: VisitRow): string | undefined {
+  if (row.keep) return undefined;
+  return new Date(Math.max(Date.parse(row.created_at) + retentionDays(env) * DAY_MS, sharedUntil(row))).toISOString();
+}
+
 async function toVisit(
   env: Env,
   origin: string,
@@ -165,8 +176,7 @@ async function toVisit(
       confidence: r.confidence,
     }));
 
-  const shared = row.share_url && row.share_until && row.share_until > Date.now() ? row.share_until : 0;
-  const purge = Math.max(Date.parse(row.created_at) + retentionDays(env) * DAY_MS, shared);
+  const shared = sharedUntil(row);
   return {
     schemaVersion: SCHEMA_VERSION,
     eventId: row.event_id,
@@ -187,7 +197,7 @@ async function toVisit(
     },
     flags: { firstOfSpecies: false, rare: false }, // computed at ID time; summarized here later
     keep: !!row.keep,
-    purgeAt: row.keep ? undefined : new Date(purge).toISOString(),
+    purgeAt: purgeAt(env, row),
     share: shared ? { url: row.share_url!, until: new Date(shared).toISOString() } : undefined,
   };
 }
@@ -271,6 +281,32 @@ async function putKeep(req: Request, env: Env, id: string): Promise<Response> {
 }
 
 /** Delete a visit and its photo and clip for good. */
+const BULK_MAX = 50;
+
+/** Keep, stop keeping or delete many visits at once. Ones that are gone already are no error. */
+async function bulkEvents(req: Request, env: Env): Promise<Response> {
+  await accessUser(req, env);
+  // Other sites cannot send this type with our cookies.
+  if (!req.headers.get("content-type")?.startsWith("application/json")) throw new HttpError(415, "json_only");
+  const body = (await req.json().catch(() => null)) as { ids?: unknown; action?: unknown } | null;
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > BULK_MAX || !ids.every((x) => typeof x === "string" && x.length <= 100))
+    throw new HttpError(400, "bad_ids", { max: BULK_MAX });
+  const marks = ids.map(() => "?").join(",");
+  if (body!.action === "delete") {
+    const rows = (await env.DB.prepare(`SELECT * FROM visits WHERE event_id IN (${marks})`).bind(...ids).all<VisitRow>()).results;
+    await deleteVisits(env, rows);
+    return json({ ok: true, deleted: rows.length });
+  }
+  if (body!.action !== "keep" && body!.action !== "unkeep") throw new HttpError(400, "bad_action");
+  const rows = (
+    await env.DB.prepare(`UPDATE visits SET keep=? WHERE event_id IN (${marks}) RETURNING *`)
+      .bind(body!.action === "keep" ? 1 : 0, ...ids)
+      .all<VisitRow>()
+  ).results;
+  return json({ items: rows.map((r) => ({ eventId: r.event_id, keep: !!r.keep, purgeAt: purgeAt(env, r) })) });
+}
+
 async function deleteEvent(req: Request, env: Env, id: string): Promise<Response> {
   await accessUser(req, env);
   const row = await env.DB.prepare(`SELECT * FROM visits WHERE event_id=?`).bind(id).first<VisitRow>();
