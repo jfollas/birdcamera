@@ -76,7 +76,8 @@ by a separate Worker, `shared-pages`, on its own hostname; it is not in this rep
   `npx wrangler secret put ACCESS_TEAM_URL` (`https://<team>.cloudflareaccess.com`) and `ACCESS_AUD`
   (the application's audience tag); without them every client route answers 500. The email header
   alone is not trusted. Renaming the Zero Trust team changes the first value.
-- **Live**: `/v1/live` reads `STATE live:<device>`; wire the cloudflared Tunnel endpoint there.
+- **Live**: video and sound go through the `DeviceHub` Durable Object (`src/hub.ts`, INTERFACES §6a); the
+  page decodes them with WebCodecs and falls back to JPEGs from R2.
 - Uploads go **through the Worker** (`PUT /v1/upload/{key}`, authed) rather than presigned R2
   URLs — simpler and keeps media private. Switch to presigned later if upload volume grows.
 - **Gate tuning**: the resnet-50 gate (`src/id.ts` `birdLikely`) is loose and passed a blank

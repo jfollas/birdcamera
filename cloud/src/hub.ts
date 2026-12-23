@@ -5,6 +5,8 @@
 //     connected while the camera sleeps, and powers the camera on when told to (firmware/SLEEP.md)
 //   - a client posts   POST /v1/devices/:id/wake      -> routed here as /wake
 //   - a client reads    GET /v1/devices/:id/link      -> routed here as /state
+//   - while awake and asked to, the camera opens GET /v1/live/push -> /push and sends video and sound
+//   - clients open     GET /v1/live/watch              -> /watch and get what the camera sends (§6a)
 // If the camera is connected the wake is delivered at once; otherwise it is queued (bounded, with
 // an expiry), the chip is told to wake the camera, and the queue is flushed when the camera next connects. Uses hibernatable WebSockets + the DO's
 // SQLite-backed storage, so it runs on the free Workers plan.
@@ -26,6 +28,13 @@ const CHIP = "chip"; // socket tag
 const CHIP_AUTH_MS = 15_000; // a chip socket that has not logged in by then is dropped
 const MAX_CHIP_MSG = 4096;
 
+const CAM = "cam"; // socket tag: the camera's stream
+const VIEWER = "viewer"; // socket tag
+const VIDEO = 1; // first byte of a stream message; the second is 1 for a key frame
+const MAX_STREAM_MSG = 768 * 1024;
+const MAX_VIEWERS = 20;
+const MAX_BEHIND = 120; // messages a viewer may have outstanding, about 6 s
+
 // Kept on the socket itself, so it survives hibernation without storage writes.
 interface ChipState {
   tokenHash: string;
@@ -35,6 +44,10 @@ interface ChipState {
 }
 
 export class DeviceHub implements DurableObject {
+  // Kept in memory only: while a stream runs the object is not evicted.
+  private sinceKey: ArrayBuffer[] = []; // the newest key frame and what followed, for new viewers
+  private behind = new Map<WebSocket, { n: number; skip: boolean }>();
+
   constructor(private state: DurableObjectState, private env: Env) {}
 
   async fetch(req: Request): Promise<Response> {
@@ -43,12 +56,100 @@ export class DeviceHub implements DurableObject {
     if (p === "/chip") return this.acceptChip(req);
     if (p === "/wake") return this.wake(req);
     if (p === "/state") return this.state_();
+    if (p === "/push") return this.push(req);
+    if (p === "/watch") return this.watch(req);
     return new Response("not found", { status: 404 });
   }
 
   private live(): WebSocket[] {
-    const chips = new Set(this.state.getWebSockets(CHIP));
-    return this.state.getWebSockets().filter((ws) => !chips.has(ws));
+    return this.state.getWebSockets().filter((ws) => !this.state.getTags(ws).length);
+  }
+
+  // --- live video: the camera's messages go to every viewer as they are. ---
+
+  private async push(req: Request): Promise<Response> {
+    if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
+    for (const old of this.state.getWebSockets(CAM)) this.drop(old);
+    this.sinceKey = [];
+    const pair = new WebSocketPair();
+    this.state.acceptWebSocket(pair[1], [CAM]);
+    this.tellViewers(pair[1]);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  private async watch(req: Request): Promise<Response> {
+    if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
+    if (this.state.getWebSockets(VIEWER).length >= MAX_VIEWERS) return new Response("too many viewers", { status: 503 });
+    const pair = new WebSocketPair();
+    this.state.acceptWebSocket(pair[1], [VIEWER]);
+    this.behind.set(pair[1], { n: this.sinceKey.length, skip: false });
+    for (const m of this.sinceKey) pair[1].send(m); // a picture at once, not at the next key frame
+    this.tellCamera();
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  // The camera sends video only while somebody watches.
+  private tellCamera(gone?: WebSocket): void {
+    for (const cam of this.state.getWebSockets(CAM)) this.tellViewers(cam, gone);
+  }
+
+  private tellViewers(cam: WebSocket, gone?: WebSocket): void {
+    const n = this.state.getWebSockets(VIEWER).filter((ws) => ws !== gone && ws.readyState === WebSocket.OPEN).length;
+    if (!n) this.sinceKey = [];
+    try {
+      cam.send(JSON.stringify({ t: "viewers", n }));
+    } catch {
+      // the camera has gone; it is told again when it is back
+    }
+  }
+
+  private camMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    if (typeof message === "string") {
+      ws.send('{"t":"pong"}');
+      return;
+    }
+    if (message.byteLength < 7 || message.byteLength > MAX_STREAM_MSG) return this.drop(ws);
+    const [kind, flags] = new Uint8Array(message, 0, 2);
+    const viewers = this.state.getWebSockets(VIEWER);
+    if (!viewers.length) return; // still on its way when the last one left; do not show it to the next
+    const key = kind === VIDEO && flags === 1;
+    if (kind === VIDEO) {
+      if (key) this.sinceKey = [message];
+      else if (this.sinceKey.length && this.sinceKey.length < MAX_BEHIND) this.sinceKey.push(message);
+    }
+    for (const v of viewers) {
+      let b = this.behind.get(v);
+      if (!b) this.behind.set(v, (b = { n: 0, skip: true }));
+      // A slow connection gets nothing until it has caught up, then goes on at a key frame.
+      if (b.n > MAX_BEHIND) b.skip = true;
+      else if (b.skip && key && b.n < MAX_BEHIND / 4) b.skip = false;
+      if (b.skip) continue;
+      try {
+        v.send(message);
+        b.n++;
+      } catch {
+        // closing; the close callback counts it out
+      }
+    }
+  }
+
+  // A viewer says now and then how many messages it has received since the last time.
+  private viewerMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    const got = typeof message === "string" && message.length < 8 ? Number(message) : NaN;
+    if (!(got >= 0)) return this.drop(ws);
+    const b = this.behind.get(ws);
+    if (b) b.n = Math.max(b.n - got, 0);
+  }
+
+  // True if it was a stream socket.
+  private streamGone(ws: WebSocket): boolean {
+    const tags = this.state.getTags(ws);
+    if (tags.includes(VIEWER)) {
+      this.behind.delete(ws);
+      this.tellCamera(ws);
+    }
+    if (tags.includes(CAM)) this.sinceKey = [];
+    return tags.includes(VIEWER) || tags.includes(CAM);
   }
 
   // --- the Wi-Fi chip's link. Its protocol is fixed by the vendor's firmware: it sends AUTH, wants
@@ -204,6 +305,9 @@ export class DeviceHub implements DurableObject {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const chip = ws.deserializeAttachment() as ChipState | null; // only chip sockets have one
     if (chip) return this.chipMessage(ws, chip, message);
+    const tags = this.state.getTags(ws);
+    if (tags.includes(CAM)) return this.camMessage(ws, message);
+    if (tags.includes(VIEWER)) return this.viewerMessage(ws, message);
     await this.state.storage.put("lastSeen", Date.now());
     if (typeof message !== "string") return;
     let m: { t?: string; fw?: unknown; uptimeS?: unknown };
@@ -225,7 +329,7 @@ export class DeviceHub implements DurableObject {
   }
 
   async webSocketClose(ws: WebSocket, code: number, _reason: string, _clean: boolean): Promise<void> {
-    if (!ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
+    if (!this.streamGone(ws) && !ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
     try {
       ws.close(code < 1000 || code > 4999 ? 1000 : code);
     } catch {
@@ -234,6 +338,6 @@ export class DeviceHub implements DurableObject {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    if (!ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
+    if (!this.streamGone(ws) && !ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
   }
 }

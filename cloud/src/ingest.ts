@@ -18,11 +18,12 @@ export async function handleIngest(req: Request, env: Env, url: URL): Promise<Re
   }
   if (method === "GET" && p === "/v1/config") return getConfig(req, env);
   if (method === "POST" && p === "/v1/heartbeat") return heartbeat(req, env);
-  if (method === "GET" && p === "/v1/link") return deviceLink(req, env);
+  if (method === "GET" && p === "/v1/link") return deviceLink(req, env, "/accept");
   {
     const m = match("/v1/chip/:id", p);
     if (method === "GET" && m) return chipLink(req, env, m.id);
   }
+  if (method === "GET" && p === "/v1/live/push") return deviceLink(req, env, "/push");
   if (method === "PUT" && p === "/v1/live") return putLiveFrame(req, env);
   return null;
 }
@@ -45,14 +46,14 @@ async function putLiveFrame(req: Request, env: Env): Promise<Response> {
 }
 
 /**
- * The camera's live WebSocket link (INTERFACES.md §6). Authenticated by the device token, then
- * handed to the per-camera DeviceHub Durable Object, which holds the socket and delivers wakes.
+ * The camera's WebSockets: the link for wakes (INTERFACES.md §6) and the live stream (§6a).
+ * Authenticated by the device token, then handed to the per-camera DeviceHub Durable Object.
  */
-async function deviceLink(req: Request, env: Env): Promise<Response> {
+async function deviceLink(req: Request, env: Env, to: "/accept" | "/push"): Promise<Response> {
   const { deviceId } = await deviceAuth(req, env);
   if (req.headers.get("Upgrade") !== "websocket") throw new HttpError(426, "expected_websocket");
   const url = new URL(req.url);
-  url.pathname = "/accept";
+  url.pathname = to;
   const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
   return stub.fetch(new Request(url, req)); // forwards the Upgrade + the WebSocket to the DO
 }

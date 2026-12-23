@@ -54,9 +54,23 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     const m = match("/v1/devices/:id/link", p);
     if (method === "GET" && m) return deviceLinkState(req, env, m.id);
   }
+  if (method === "GET" && p === "/v1/live/watch") return watch(req, env, url);
   if (method === "GET" && p === "/v1/live/frame") return liveFrame(req, env, url);
   if (method === "GET" && p === "/v1/live") return live(req, env, url);
   return null;
+}
+
+/** Live video and sound over a WebSocket (INTERFACES §6a). */
+async function watch(req: Request, env: Env, url: URL): Promise<Response> {
+  await accessUser(req, env);
+  if (req.headers.get("Upgrade") !== "websocket") throw new HttpError(426, "expected_websocket");
+  // Browsers let any site open a WebSocket with our cookies, but they do say which one it is.
+  const origin = req.headers.get("Origin");
+  if (origin && origin !== url.origin) throw new HttpError(403, "bad_origin");
+  const device = url.searchParams.get("device") ?? "feeder-01";
+  if (!/^[\w-]{1,64}$/.test(device)) throw new HttpError(400, "bad_device");
+  const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(device));
+  return stub.fetch(new Request("https://hub/watch", { headers: { Upgrade: "websocket" } }));
 }
 
 /** The latest near-live snapshot the camera pushed (INTERFACES §6a). 204 when there is none yet.
@@ -251,13 +265,25 @@ async function deleteEvent(req: Request, env: Env, id: string): Promise<Response
 
 const SNAP_MAX_AGE_MS = 10_000;
 
-/** Save the current live frame as a kept photo. The camera must be sending frames right now. */
+const MAX_SNAP = 2 * 1024 * 1024;
+
+/** Save the current live picture as a kept photo: the JPEG in the request, taken from the video by the
+ * client, or else the last one from the camera, which must be sending them right now. */
 async function snap(req: Request, env: Env, url: URL, deviceId: string): Promise<Response> {
   await accessUser(req, env);
   if (!/^[\w-]{1,64}$/.test(deviceId)) throw new HttpError(400, "bad_device");
-  const frame = await env.BUCKET.get(`${deviceId}/live/latest.jpg`);
-  if (!frame || Date.now() - frame.uploaded.getTime() > SNAP_MAX_AGE_MS) throw new HttpError(409, "no_live_frame");
-  const bytes = await frame.arrayBuffer();
+  let bytes: ArrayBuffer;
+  if (req.headers.get("content-type") === "image/jpeg") {
+    if (Number(req.headers.get("content-length")) > MAX_SNAP) throw new HttpError(413, "too_large");
+    bytes = await req.arrayBuffer();
+    if (bytes.byteLength > MAX_SNAP) throw new HttpError(413, "too_large");
+    const head = new Uint8Array(bytes, 0, Math.min(3, bytes.byteLength));
+    if (head[0] !== 0xff || head[1] !== 0xd8 || head[2] !== 0xff) throw new HttpError(400, "not_a_jpeg");
+  } else {
+    const frame = await env.BUCKET.get(`${deviceId}/live/latest.jpg`);
+    if (!frame || Date.now() - frame.uploaded.getTime() > SNAP_MAX_AGE_MS) throw new HttpError(409, "no_live_frame");
+    bytes = await frame.arrayBuffer();
+  }
 
   const eventId = "evt_" + ulid();
   const at = nowIso();

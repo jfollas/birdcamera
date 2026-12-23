@@ -89,7 +89,7 @@ export const APP_HTML = `<!DOCTYPE html>
   .stage .mono, .stage .hint { color: var(--stage-muted); }
   .stage :focus-visible, dialog :focus-visible { outline-color: var(--on-stage); }
   .finder { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; border: 1px solid rgba(160,209,187,.3); }
-  .finder > img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .finder > img, .finder > canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
   .finder::after { /* corner brackets */
     content: ""; position: absolute; inset: 10px; pointer-events: none; opacity: .8;
     --b: var(--on-stage); --w: 20px; --t: 2px;
@@ -108,11 +108,13 @@ export const APP_HTML = `<!DOCTYPE html>
   @keyframes pulse { 50% { opacity: .35; } }
   .stale { position: absolute; right: 18px; bottom: 18px; padding: 4px 12px; border-radius: 999px; background: rgba(23,43,36,.88); border: 1px solid rgba(160,209,187,.4); }
   .stage .stale { color: var(--on-stage); }
+  .finder > [hidden] { display: none; }
   .controls { gap: 16px; } .controls .hint { flex: 1; }
   .watch { min-height: 44px; padding: 8px 24px; border-color: transparent; background: var(--success); color: #fff; }
   .watch:hover:not(:disabled) { background: var(--primary-container); }
   .snap { background: var(--primary-container); color: var(--on-stage); border-color: rgba(160,209,187,.4); font-size: 12px; }
   .snap:hover:not(:disabled) { background: var(--primary); }
+  .btn.snap[aria-pressed="true"], .btn.snap[aria-pressed="true"]:hover { background: var(--on-stage); color: var(--stage); }
 
   .journal { display: flex; flex-direction: column; min-width: 0; }
   .tab { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 5px 16px; margin-bottom: -1px; position: relative; background: var(--sheet); border: 1px solid var(--line); border-bottom: 0; border-radius: 12px 12px 0 0; color: var(--secondary); }
@@ -223,6 +225,8 @@ export const APP_HTML = `<!DOCTYPE html>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.500l12 7.500-12 7.500z"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect fill="currentColor" x="6" y="6" width="12" height="12" rx="1.500"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.500 9a4.500 4.500 0 0 1 0 6M19 6a9 9 0 0 1 0 12"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9.500l5 5M22 9.500l-5 5"/></symbol>
   <symbol id="i-photo" viewBox="0 0 24 24"><path d="M14.500 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.500"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10.500l6-3.500v10l-6-3.500"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"/></symbol>
@@ -261,13 +265,15 @@ export const APP_HTML = `<!DOCTYPE html>
       <div class="row between"><h1 class="display">Feeder Live</h1><span class="mono" id="frameInfo"></span></div>
       <div class="finder">
         <img id="frame" alt="Picture from the feeder camera" hidden />
+        <canvas id="video" role="img" aria-label="Live video from the feeder camera" hidden></canvas>
         <span class="livetag label" id="liveTag" hidden><i></i>Live</span>
         <span class="stale mono" id="staleTag" hidden></span>
         <div class="overlay" id="overlay"><strong id="ovTitle">Camera is asleep</strong><span id="ovBody">Press Watch to wake it.</span></div>
       </div>
       <div class="row controls">
         <button class="btn watch" id="watchBtn"><svg class="icon" aria-hidden="true"><use id="watchIcon" href="#i-play"/></svg><span id="watchLabel">Watch</span></button>
-        <span class="hint" id="watchHint">~1 frame/sec while watching · keeps the camera awake</span>
+        <span class="hint" id="watchHint">Watching keeps the camera awake</span>
+        <button class="btn snap" id="soundBtn" aria-pressed="false" aria-label="Sound" hidden><svg class="icon" aria-hidden="true"><use id="soundIcon" href="#i-mute"/></svg><span id="soundLabel">Sound off</span></button>
         <button class="btn snap" id="snapBtn" aria-label="Snap photo" title="Start watching first" disabled><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg><span>Snap photo</span></button>
       </div>
     </section>
@@ -356,6 +362,7 @@ export const APP_HTML = `<!DOCTYPE html>
   var REWAKE_MS = 45000;    // extend the wake before its 120s window lapses
   var WAKE_TTL = 120;
   var FRESH_MS = 8000;      // an older frame is not live
+  var WATCH_MAX_MS = 600000; // then ask, so that a forgotten tab does not empty the battery
   var DAY = 86400000;
 
   var $ = function (id) { return document.getElementById(id); };
@@ -455,7 +462,7 @@ export const APP_HTML = `<!DOCTYPE html>
   }
 
   // ---- live frames --------------------------------------------------------
-  var watching = false, live = false, frameUrl = null, frameTimer = null, rewakeTimer = null;
+  var watching = false, live = false, frameUrl = null, frameTimer = null, rewakeTimer = null, limitTimer = null;
   function setLive(on) {
     live = on;
     $("liveTag").hidden = !on;
@@ -467,8 +474,10 @@ export const APP_HTML = `<!DOCTYPE html>
     $("staleTag").hidden = true; setLive(false);
   }
   function pollFrame() {
+    if (player.fresh()) return;
     api("/v1/live/frame?device=" + DEV).then(function (r) {
       if (r.status !== 200) return;
+      if (player.fresh()) return;
       var age = Number(r.headers.get("x-frame-age-ms"));
       if (age >= FRESH_MS && watching) { // from before this wake, or the camera went quiet
         if (live) showOverlay("Waiting for the camera…", "No new picture for a few seconds.");
@@ -477,7 +486,7 @@ export const APP_HTML = `<!DOCTYPE html>
       return r.blob().then(function (b) {
         var url = URL.createObjectURL(b), img = $("frame");
         img.onload = function () { $("frameInfo").textContent = img.naturalWidth + "×" + img.naturalHeight; };
-        img.hidden = false; img.src = url;
+        img.hidden = false; $("video").hidden = true; img.src = url;
         if (frameUrl) URL.revokeObjectURL(frameUrl);
         frameUrl = url;
         $("overlay").hidden = true;
@@ -489,6 +498,165 @@ export const APP_HTML = `<!DOCTYPE html>
       });
     }).catch(function () {});
   }
+
+  // ---- live video: H.264 and sound over a WebSocket (INTERFACES 6a) --------
+  // Pictures are polled as well until the first video frame, and whenever the video stops.
+  var player = (function () {
+    var KEEP_MIN = 350, KEEP_MAX = 2000;  // how long to hold frames, ms: evens out an uneven connection
+    var can = "VideoDecoder" in window && "WebSocket" in window;
+    var ws = null, on = false, retry = null, raf = 0, got = 0, tries = 0;
+    var decoder = null, codec = "", needKey = true, waiting = [], ready = [];
+    var drawnAt = -1e9, times = [], size = "";
+    // The camera's clock against ours: base is the least (arrival - camera time) of late.
+    var base = null, low = Infinity, lowBefore = Infinity, lowSince = 0, keep = KEEP_MIN, lateAt = 0, began = 0;
+    var ctx = null, soundOn = false, soundNext = 0;
+    var ulaw = new Float32Array(256);
+    for (var i = 0; i < 256; i++) {
+      var u = ~i & 255, m = (((u & 15) << 3) + 132 << (u >> 4 & 7)) - 132;
+      ulaw[i] = (u & 128 ? -m : m) / 32768;
+    }
+
+    function clock(t, now) {
+      var d = now - t;
+      if (now - lowSince > 5000) { lowBefore = low; low = Infinity; lowSince = now; }
+      low = Math.min(low, d);
+      var want = Math.min(low, lowBefore);
+      base = base === null || want < base || want - base > 1000 ? want : base + Math.min(want - base, 1);
+    }
+    function late(now) {
+      if (now - began < 1500 || now - lateAt < 300) return; // the start is always late
+      lateAt = now; keep = Math.min(keep * 1.25 + 50, KEEP_MAX);
+    }
+    function reset() {
+      if (decoder && decoder.state !== "closed") decoder.close();
+      ready.forEach(function (f) { f.close(); });
+      decoder = null; codec = ""; needKey = true; waiting = []; ready = [];
+    }
+    // "avc1.PPCCLL" from the parameter set at the start of a key frame.
+    function codecOf(b) {
+      for (var i = 0; i + 6 < Math.min(b.length, 200); i++) {
+        if (b[i] === 0 && b[i + 1] === 0 && b[i + 2] === 1 && (b[i + 3] & 31) === 7) {
+          return "avc1." + [b[i + 4], b[i + 5], b[i + 6]].map(function (x) { return x.toString(16).padStart(2, "0"); }).join("");
+        }
+      }
+      return "";
+    }
+    function decode(f) {
+      if (f.key) {
+        var c = codecOf(f.data);
+        if (!decoder || c !== codec) {
+          reset(); // only frames before this one are lost
+          if (!c) return;
+          codec = c;
+          decoder = new VideoDecoder({
+            output: function (v) { ready.push(v); },
+            error: function (e) { console.warn("video", e.message); decoder = null; needKey = true; }
+          });
+          decoder.configure({ codec: c, optimizeForLatency: true });
+        }
+        needKey = false;
+      }
+      if (needKey || !decoder) return;
+      decoder.decode(new EncodedVideoChunk({ type: f.key ? "key" : "delta", timestamp: f.t * 1000, data: f.data }));
+    }
+    function play(t, b, now) {
+      if (!soundOn || !ctx || ctx.state !== "running") return;
+      var due = ctx.currentTime + (t + base + keep - now) / 1000;
+      if (due < ctx.currentTime) { late(now); return; }
+      if (due < soundNext - 0.12) return;            // ahead of the picture: leave this out
+      if (due > soundNext + 0.12) soundNext = due;   // behind, or the first
+      var a = ctx.createBuffer(1, b.length, 16000), x = a.getChannelData(0);
+      for (var i = 0; i < b.length; i++) x[i] = ulaw[b[i]];
+      var s = ctx.createBufferSource();
+      s.buffer = a; s.connect(ctx.destination); s.start(soundNext);
+      soundNext += b.length / 16000;
+    }
+    function receive(e) {
+      if (typeof e.data === "string") return;
+      if (++got === 20) { ws.send("20"); got = 0; }
+      tries = 0;
+      var v = new DataView(e.data), now = performance.now(), t = v.getUint32(2), b = new Uint8Array(e.data, 6);
+      clock(t, now);
+      if (v.getUint8(0) === 1) {
+        if (t + base + keep < now) late(now);
+        waiting.push({ t: t, key: v.getUint8(1) === 1, data: b });
+      } else if (v.getUint8(0) === 2) play(t, b, now);
+    }
+    function tick() {
+      raf = requestAnimationFrame(tick);
+      if (base === null) return;
+      var now = performance.now(), at = now - base - keep; // camera time to show now
+      // Decode shortly before showing: decoders hold only a few finished frames.
+      try {
+        while (waiting.length && waiting[0].t <= at + 150) decode(waiting.shift());
+      } catch (e) { console.warn("video", e.message); reset(); }
+      if (now - lateAt > 10000 && now - began > 10000) { lateAt = now; keep = Math.max(keep - 50, KEEP_MIN); }
+      var show = null;
+      while (ready.length && (ready[0].timestamp / 1000 <= at || now - drawnAt > 1000)) {
+        if (show) show.close();
+        show = ready.shift();
+      }
+      if (show) draw(show, now);
+      else if (live && !$("video").hidden && now - drawnAt > 4000) showOverlay("Waiting for the camera…", "No new picture for a few seconds.");
+    }
+    function draw(f, now) {
+      var c = $("video");
+      if (c.width !== f.displayWidth || c.height !== f.displayHeight) { c.width = f.displayWidth; c.height = f.displayHeight; }
+      c.getContext("2d").drawImage(f, 0, 0);
+      f.close();
+      drawnAt = now;
+      times.push(now);
+      while (now - times[0] > 3000) times.shift();
+      size = c.width + "×" + c.height;
+      if (c.hidden || !live) {
+        c.hidden = false; $("frame").hidden = true; $("overlay").hidden = true; $("staleTag").hidden = true;
+        $("soundBtn").hidden = false; setLive(true);
+      }
+      if (times.length > 1) $("frameInfo").textContent = size + " · " + Math.round((times.length - 1) * 1000 / (now - times[0])) + " fps";
+    }
+    function connect() {
+      base = null; low = lowBefore = Infinity; lowSince = began = performance.now(); got = 0; soundNext = 0;
+      ws = new WebSocket(location.origin.replace("http", "ws") + "/v1/live/watch?device=" + DEV);
+      ws.binaryType = "arraybuffer";
+      ws.onmessage = receive;
+      ws.onclose = function () {
+        if (!on || ws !== this) return;
+        reset();
+        retry = setTimeout(connect, ++tries > 3 ? 10000 : 2000);
+      };
+    }
+    function sound(want) {
+      soundOn = want; soundNext = 0;
+      $("soundBtn").setAttribute("aria-pressed", String(want));
+      $("soundLabel").textContent = want ? "Sound on" : "Sound off";
+      $("soundIcon").setAttribute("href", want ? "#i-sound" : "#i-mute");
+      try { localStorage.setItem("liveSound", want ? "1" : ""); } catch (e) { /* private window */ }
+      if (want && !ctx) ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+      if (ctx) { if (want) ctx.resume(); else ctx.suspend(); }
+    }
+    $("soundBtn").addEventListener("click", function () { sound(!soundOn); });
+
+    return {
+      // Call these from a click: browsers allow sound only then.
+      start: function () {
+        if (!can) return;
+        on = true; tries = 0; drawnAt = -1e9; times = []; keep = KEEP_MIN;
+        var again = false;
+        try { again = !!localStorage.getItem("liveSound"); } catch (e) { /* private window */ }
+        if (again) sound(true);
+        connect(); raf = requestAnimationFrame(tick);
+      },
+      stop: function () {
+        if (!on) return;
+        on = false; clearTimeout(retry); cancelAnimationFrame(raf);
+        var w = ws; ws = null; if (w) w.close();
+        if (ctx) ctx.suspend();
+        reset(); drawnAt = -1e9; $("soundBtn").hidden = true; $("frameInfo").textContent = "";
+      },
+      fresh: function () { return performance.now() - drawnAt < 3000; }
+    };
+  })();
+
   function sendWake() {
     return send("POST", "/v1/devices/" + DEV + "/wake", { reason: "watch", ttlS: WAKE_TTL });
   }
@@ -496,10 +664,16 @@ export const APP_HTML = `<!DOCTYPE html>
     watching = on;
     $("watchLabel").textContent = on ? "Stop" : "Watch";
     $("watchIcon").setAttribute("href", on ? "#i-stop" : "#i-play");
-    $("watchHint").textContent = on ? "Watching · the camera stays awake" : "~1 frame/sec while watching · keeps the camera awake";
-    clearInterval(frameTimer); clearInterval(rewakeTimer);
+    $("watchHint").textContent = on ? "Watching · the camera stays awake" : "Watching keeps the camera awake";
+    clearInterval(frameTimer); clearInterval(rewakeTimer); clearTimeout(limitTimer);
+    player.stop();
     if (!on) return showOverlay("Paused", "Press Watch to wake the camera again.");
     showOverlay("Waking the camera…", "The first picture takes a few seconds.");
+    player.start();
+    limitTimer = setTimeout(function () {
+      setWatching(false);
+      showOverlay("Still watching?", "Paused after 10 minutes to save the camera’s battery. Press Watch to go on.");
+    }, WATCH_MAX_MS);
     sendWake().catch(function () { if (watching) showOverlay("Could not reach the camera", "Still trying. Check your connection."); });
     pollFrame();
     frameTimer = setInterval(pollFrame, FRAME_MS);
@@ -511,9 +685,17 @@ export const APP_HTML = `<!DOCTYPE html>
   });
 
   var snapping = false;
+  // From the video if it runs, else the camera's last picture.
+  function takeSnap() {
+    var path = "/v1/devices/" + DEV + "/snap";
+    if (!player.fresh()) return send("POST", path);
+    return new Promise(function (done) { $("video").toBlob(done, "image/jpeg", 0.92); }).then(function (b) {
+      return api(path, { method: "POST", headers: { "content-type": "image/jpeg" }, body: b });
+    }).then(function (r) { if (!r.ok) throw new Error("status " + r.status); });
+  }
   $("snapBtn").addEventListener("click", function () {
     snapping = true; $("snapBtn").disabled = true;
-    send("POST", "/v1/devices/" + DEV + "/snap").then(function () {
+    takeSnap().then(function () {
       toast("Photo saved to the gallery"); refresh();
     }).catch(function (e) {
       toast(e.message === "no_live_frame" ? "No live picture to save right now" : "The photo could not be saved");

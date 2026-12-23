@@ -53,8 +53,7 @@ the 1970 clock over SNTP and embeds CA roots, both required for HTTPS.
 ## Next
 
 1. Phone-bird test: push the agent and config, trigger, check the ID in the cloud.
-2. Full-resolution stills. Framesource 0 (up to 2304x1296) is stopped until a client starts it;
-   work out that command and whether a JPEG can come from it.
+2. Full-resolution stills and video: use the large stream (section below).
 3. Clips: read H.264 from the 4.29 MB segment, pre-roll, mux to MP4.
 4. Real triggers (PIR or motion) in place of the trigger file.
 
@@ -78,7 +77,43 @@ From the vendor binaries, the old serial log and a live copy of the buffer's ind
   a second after a motion wake; `dev_app` uploads them separately ("aws put snap", "aws put ai snap").
 - Measured 11.7 s after a normal boot, without `dev_app`: the buffer held 640x360 H.264 with 6 key
   frames about 2 s apart, so apparently everything since the start. No 2304x1296 stream was found;
-  it seems to start only when asked (by which command is not known yet).
+  it starts only when asked (see the next section).
+
+### The large stream, up to 2304x1296 (works, 2026-12-23)
+
+- Channel 0 is set up for H.264, 2304x1296, but nothing starts it.
+- **Command 11**, payload one byte (channel): starts a stream as configured.
+- **Command 10**, payload int32s: channel, width, height, kbps, fps, key frame distance, two we leave at 0,
+  codec (0 H.264, 1 H.265, 4 unchanged), rate control (3 unchanged). 0 means unchanged. A new size or
+  rate restarts the stream.
+- **There is no command to stop it.** It runs until the camera restarts or sleeps.
+- Its data is in the same shared memory as the small stream: header at 0, data at 0x98710, 2.5 MB.
+- **JPEGs cannot come from it.** The snapshot encoder is tied to the small stream, so 1280x720 snapshots are
+  enlarged 640x360. A real high-resolution still has to be a key frame of the large stream.
+
+Measured with `agent/cmd/streamprobe` in a still room, 15 fps asked, small stream running alongside:
+
+| Size | fps | kbps (limit asked) | key frame | video memory free |
+|---|---|---|---|---|
+| off | | | | 14.9 MB |
+| 1280x720 | 14.9 | 203 (1500) | 40 KB | 11.0 MB |
+| 1920x1080 | 14.8 | 424 (2500) | 70 KB | 7.8 MB |
+| 2304x1296 | 14.8 | 652 (3000) | 94 KB | 5.9 MB |
+
+The longest gap was 134 ms and the small stream kept 14.8 fps. The picture has real extra detail.
+Not measured: the bitrate with much motion, whether the Wi-Fi keeps up with it, and power use.
+
+### Live video: what the camera can afford (2026-12-23)
+
+- Encryption costs about 4% of the processor for the small stream and grows with the bitrate.
+- Floating point is done in software: levelling the sound that way took half the processor. In whole
+  numbers it takes about 1%.
+- The encoder does not say that its pictures are in order, so Chrome's hardware decoder held back about 7 after
+  every key frame. The agent adds that to the parameter set (`agent/sdkenc/sps.go`).
+- Go 1.22 seems to build wrong code for this processor when a function has more than 32 KB of variables on its
+  stack: clip sound came out as pure clipping although all tests passed on the PC. Keep big tables off
+  the stack, and run changed packages' tests on the camera too (`go test -c` with the settings in `build.sh`).
+- From sleep, the first video came 16 s after pressing Watch.
 
 ### Clips (built and installed 2026-12-22)
 - `agent/sdkenc/video.go` reads the buffer (layout documented there), `agent/mp4` wraps it, and

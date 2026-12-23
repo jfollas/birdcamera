@@ -146,6 +146,22 @@ func (c *Conn) SetReadDeadline(t time.Time) error { return c.nc.SetReadDeadline(
 // WriteText sends one masked text message.
 func (c *Conn) WriteText(p []byte) error { return c.write(opText, p) }
 
+// WriteBinary sends one masked binary message.
+func (c *Conn) WriteBinary(p []byte) error { return c.write(opBinary, p) }
+
+// SetWriteBuffer limits what the system holds for a slow connection. Writes block beyond it, so the
+// sender notices that it is behind.
+func (c *Conn) SetWriteBuffer(n int) error {
+	nc := c.nc
+	if t, ok := nc.(*tls.Conn); ok {
+		nc = t.NetConn()
+	}
+	if t, ok := nc.(*net.TCPConn); ok {
+		return t.SetWriteBuffer(n)
+	}
+	return nil
+}
+
 func (c *Conn) write(op byte, p []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -214,20 +230,15 @@ func writeFrame(w io.Writer, op byte, payload []byte, mask bool) error {
 		copy(hdr[n:], mk[:])
 		n += 4
 	}
-	if _, err := w.Write(hdr[:n]); err != nil {
-		return err
-	}
-	if l == 0 {
-		return nil
-	}
-	body := payload
+	msg := make([]byte, n+l) // in one piece, so that it is not split into two packets
+	copy(msg, hdr[:n])
+	copy(msg[n:], payload)
 	if mask {
-		body = make([]byte, l)
-		for i := 0; i < l; i++ {
-			body[i] = payload[i] ^ mk[i&3]
+		for i := range msg[n:] {
+			msg[n+i] ^= mk[i&3]
 		}
 	}
-	_, err := w.Write(body)
+	_, err := w.Write(msg)
 	return err
 }
 

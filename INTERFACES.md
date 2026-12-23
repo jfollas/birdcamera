@@ -117,6 +117,8 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `GET`  | `/v1/config` | device pulls its own config (zones, schedule, thresholds) |
 | `POST` | `/v1/heartbeat` | liveness + telemetry (battery, rssi) |
 | `GET`  | `/v1/link` | WebSocket upgrade; the camera holds this open while awake (§6a) |
+| `GET`  | `/v1/live/push` | WebSocket upgrade; live video and sound while awake for viewers (§6a) |
+| `PUT`  | `/v1/live` | latest 640×360 JPEG, about one a second, while nobody watches the video |
 
 `POST /v1/events` response:
 ```jsonc
@@ -144,7 +146,9 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `POST`| `/v1/events/{eventId}/label` | user correction of a species (feeds future tuning) |
 | `GET` | `/v1/devices` | camera list + last heartbeat/battery |
 | `POST`| `/v1/devices/{deviceId}/wake` | ask a camera to wake for a live look (§6a) |
-| `POST`| `/v1/devices/{deviceId}/snap` | save the current live frame (640×360) as a kept photo; 409 `no_live_frame` if older than 10 s |
+| `GET` | `/v1/live/watch?device=` | WebSocket upgrade: live video and sound (§6a) |
+| `GET` | `/v1/live/frame?device=` | the latest JPEG, for browsers that cannot decode the video |
+| `POST`| `/v1/devices/{deviceId}/snap` | save a kept photo: the `image/jpeg` body (up to 2 MB, cut from the video by the client), or without one the latest JPEG; then 409 `no_live_frame` if older than 10 s |
 | `GET` | `/v1/devices/{deviceId}/link` | link status: connected now, last seen, queued wakes, `wakeable` (chip connected) |
 
 Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
@@ -155,7 +159,7 @@ Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
 
 One **Durable Object per camera** (`DeviceHub`, keyed by `deviceId`) holds the camera's WebSocket
 and brokers wake commands. SQLite-backed, so it runs on the free Workers plan. This is a *command*
-channel only — it does not stream video. While the camera sleeps it is not connected, so a wake is
+channel; live video has its own sockets, below. While the camera sleeps it is not connected, so a wake is
 queued and delivered when it next connects (10-minute expiry, newest 20 kept). If the camera's Wi-Fi
 chip is connected, it is told to power the camera on at once.
 
@@ -175,6 +179,24 @@ chip is connected, it is told to power the camera on at once.
 - **Client → cloud** (`POST /v1/devices/{deviceId}/wake`, Access). Body (all optional):
   `{"reason":"watch","ttlS":120}` (`ttlS` clamped 10..900). Response:
   `{"deviceConnected":bool,"delivered":bool,"queued":bool,"waking":bool,"id":"<uuid>"}` (`waking`: the chip was told).
+
+### Live video and sound
+
+After a wake the camera also opens `GET /v1/live/push` for as long as the wake lasts. The same Durable
+Object passes its messages on unchanged to everybody on `GET /v1/live/watch` (at most 20).
+
+- **Binary messages:** byte 0 is the kind, byte 1 flags, bytes 2–5 the time in ms since the camera
+  started (big-endian), then the data.
+  - kind 1: one H.264 frame, Annex B. Flag 1 marks a key frame, which carries its parameter sets, so
+    size and codec are never assumed.
+  - kind 2: 200 ms of sound, G.711 µ-law, 16 kHz mono.
+- **Cloud → camera:** `{"t":"viewers","n":N}` on connect and at each change. The camera sends video only
+  while `n` > 0 and JPEGs (`PUT /v1/live`) only while it does not, because each JPEG interrupts the video.
+  So a browser without WebCodecs sees no new pictures while somebody else watches the video.
+- **Camera → cloud:** `{"t":"ping"}` every 30 s, answered `{"t":"pong"}`.
+- **Viewer → cloud:** the number of messages received since the last report, as text (`"20"`). A viewer
+  with more than 120 outstanding gets nothing until it has caught up, then goes on at a key frame.
+- A new viewer first gets the newest key frame and what followed it.
 
 ---
 

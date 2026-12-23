@@ -10,9 +10,9 @@ import (
 // every 30, starting at entry first.
 func ring(first, frames int) []byte {
 	mem := make([]byte, videoShmSize)
-	h := mem[subHdr:]
+	h := mem[rings[Sub].hdr:]
 	put := func(o, v int) { binary.LittleEndian.PutUint32(h[o:], uint32(v)) }
-	put(offDataSize, subDataSize)
+	put(offDataSize, rings[Sub].size)
 	put(offOldest, first)
 	i, off := first, 0
 	add := func(kind, key, n int, at time.Duration) {
@@ -22,7 +22,7 @@ func ring(first, frames int) []byte {
 		put(o+8, n)
 		put(o+12, off)
 		binary.LittleEndian.PutUint64(h[o+16:], uint64(at/time.Microsecond))
-		mem[subData+off] = byte(n)
+		mem[rings[Sub].data+off] = byte(n)
 		off += n
 		i = (i + 1) % numEntries
 	}
@@ -62,13 +62,49 @@ func TestReadRingRejectsDamage(t *testing.T) {
 		"other layout": func(h []byte) { h[offDataSize] = 1 },
 		"index":        func(h []byte) { binary.LittleEndian.PutUint32(h[offWrite:], 1<<31) },
 		"length":       func(h []byte) { binary.LittleEndian.PutUint32(h[offEntries+8:], 1<<30) },
-		"offset":       func(h []byte) { binary.LittleEndian.PutUint32(h[offEntries+12:], subDataSize-1) },
+		"offset":       func(h []byte) { binary.LittleEndian.PutUint32(h[offEntries+12:], uint32(rings[Sub].size-1)) },
 		"empty":        func(h []byte) { copy(h[offWrite:offWrite+4], h[offOldest:offOldest+4]) },
 	} {
 		mem := ring(0, 40)
-		spoil(mem[subHdr:])
+		spoil(mem[rings[Sub].hdr:])
 		if _, err := readRing(mem, 0, time.Minute); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestFollower(t *testing.T) {
+	next := func(f *Follower, mem []byte) []Frame {
+		t.Helper()
+		f.mem = mem
+		x, err := f.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	first := numEntries - 20
+	f := &Follower{ring: rings[Sub], last: -1, detach: func() {}}
+	// 70 frames: starts at the key frame number 60.
+	if x := next(f, ring(first, 70)); len(x) != 10 || !x[0].Key || x[0].At != 4*time.Second {
+		t.Fatalf("start: %d frames", len(x))
+	}
+	if x := next(f, ring(first, 70)); len(x) != 0 {
+		t.Fatalf("nothing new, but %d frames", len(x))
+	}
+	// Three more, in order and without a gap.
+	if x := next(f, ring(first, 73)); len(x) != 3 || x[0].Data[0] != 80 || x[2].Data[0] != 82 {
+		t.Fatalf("new ones: %d frames", len(x))
+	}
+	// Far behind: goes on at the newest key frame, number 120.
+	if x := next(f, ring(first, 125)); len(x) != 5 || !x[0].Key || x[0].At != 8*time.Second {
+		t.Fatalf("after falling behind: %d frames", len(x))
+	}
+	// Slightly behind with a key frame in between: skips nothing.
+	if x := next(f, ring(first, 140)); len(x) != 15 || x[0].Key {
+		t.Fatalf("one second: %d frames", len(x))
+	}
+	if x := next(f, ring(first, 155)); len(x) != 15 || !x[10].Key {
+		t.Fatalf("over a key frame: %d frames", len(x))
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"sync"
 	"syscall"
@@ -180,31 +179,64 @@ func (r *Recorder) Between(from, to time.Duration) []int16 {
 	return out
 }
 
+// Latest returns the uptime of the newest sample, or 0 if there is none.
+func (r *Recorder) Latest() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return time.Duration(r.next) * time.Second / Rate
+}
+
+// The camera does floating point in software, at half its processor for live sound, so the sound is
+// worked on in whole numbers with these bits after the point.
+const (
+	sampleBits = 6
+	gainBits   = 12
+)
+
+// highPass removes hum below about 100 Hz, in two equal steps.
+type highPass struct{ last, out [2]int32 }
+
+// next returns the filtered sample with sampleBits after the point.
+func (h *highPass) next(v int16) int32 {
+	const keep = 31457 // 0.96 of the last output, in 1/32768
+	f := int32(v) << sampleBits
+	for s := range h.out {
+		h.out[s] = int32(int64(h.out[s]+f-h.last[s]) * keep >> 15)
+		h.last[s] = f
+		f = h.out[s]
+	}
+	return f
+}
+
+func amplify(v, gain int32) int16 {
+	return int16(max(min(int64(v)*int64(gain)>>(sampleBits+gainBits), 32767), -32768))
+}
+
+func abs(v int32) int32 { return max(v, -v) }
+
+const (
+	maxGain = 320 // more would mostly raise the noise
+	target  = 16000
+)
+
+// gainFor is the gain, with gainBits after the point, that brings a peak to the target.
+func gainFor(peak int32) int32 {
+	return int32(max(min((target<<gainBits)/int64(peak+1), maxGain<<gainBits), 1<<gainBits))
+}
+
 // Boost removes hum below about 100 Hz and raises quiet sound, in place. The microphone's own
 // level is low: quiet music in the room peaks at about 0.05% of full scale.
 func Boost(x []int16) {
-	const (
-		keep    = 0.96 // of the filter's last output: a 100 Hz high-pass
-		maxGain = 320  // more would mostly raise the noise
-		target  = 16000
-	)
-	y := make([]float32, len(x))
-	copyOf := func(in func(int) float32) {
-		var last, out float32
-		for i := range y {
-			v := in(i)
-			out = keep * (out + v - last)
-			last = v
-			y[i] = out
-		}
-	}
-	copyOf(func(i int) float32 { return float32(x[i]) })
-	copyOf(func(i int) float32 { return y[i] })
+	y := make([]int32, len(x))
 	// The level that all but one sample in 500 stays under, so one click cannot keep it quiet.
 	// (The filter stretches a click to about 100 samples.)
-	var hist [8193]int
-	for _, v := range y {
-		hist[min(int(math.Abs(float64(v)))>>2, 8192)]++
+	// Not an array on the stack: with more than 32 KB there, Go 1.22 builds code for this processor that
+	// reads its other variables from the wrong place. TestBoost fails then, but only on the camera.
+	hist := make([]int, 8193)
+	var h highPass
+	for i, v := range x {
+		y[i] = h.next(v)
+		hist[min(abs(y[i])>>(sampleBits+2), 8192)]++
 	}
 	level, over := 8192, 0
 	for ; level > 0; level-- {
@@ -212,9 +244,8 @@ func Boost(x []int16) {
 			break
 		}
 	}
-	g := min(float32(target)/float32((level+1)<<2), maxGain)
-	g = max(g, 1)
+	g := gainFor(int32(level+1)<<2 - 1)
 	for i, v := range y {
-		x[i] = int16(max(min(v*g, 32767), -32768))
+		x[i] = amplify(v, g)
 	}
 }

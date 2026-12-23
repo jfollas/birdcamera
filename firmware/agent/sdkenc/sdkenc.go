@@ -5,6 +5,9 @@
 //   - the server handles one client per socket, so connections are kept short
 //   - cmd 12 {int32 width, int32 height}: encode one JPEG (quality 75, max 1280x720) from
 //     framesource 1. No reply; the result appears in a SysV shared memory segment.
+//   - cmd 11 {uint8 channel}: start a stream with the settings it has. No reply.
+//   - cmd 10 {int32 channel, 9 x int32}: change a stream's settings and (re)start it. No reply.
+//     There is no command to stop a stream.
 package sdkenc
 
 import (
@@ -24,7 +27,9 @@ import (
 const (
 	Socket = "/tmp/local_socket"
 
-	cmdSnapJPEG = 12
+	cmdSetFormat = 10
+	cmdStart     = 11
+	cmdSnapJPEG  = 12
 
 	// Snapshot segment: JPEG bytes, a pthread mutex, then three int32 fields.
 	snapShmSize = 0x28024
@@ -76,19 +81,11 @@ func Snapshot(w, h int, timeout time.Duration) ([]byte, error) {
 	status := (*int32)(unsafe.Pointer(&mem[offStatus]))
 	atomic.StoreInt32(status, 0) // drop any earlier result
 
-	c, err := net.DialTimeout("unix", Socket, 2*time.Second)
+	c, err := request(timeout, cmdSnapJPEG, w, h)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(timeout))
-	var req [16]byte
-	for i, v := range []uint32{cmdSnapJPEG, 8, uint32(w), uint32(h)} {
-		binary.LittleEndian.PutUint32(req[4*i:], v)
-	}
-	if _, err := c.Write(req[:]); err != nil {
-		return nil, err
-	}
 
 	for end := time.Now().Add(timeout); atomic.LoadInt32(status) != statusReady; {
 		if time.Now().After(end) {
@@ -105,6 +102,47 @@ func Snapshot(w, h int, timeout time.Duration) ([]byte, error) {
 		return nil, errors.New("snapshot is not a JPEG")
 	}
 	return jpg, nil
+}
+
+// request sends a command. The caller closes the connection, once the command has been carried out.
+func request(timeout time.Duration, cmd int, args ...int) (net.Conn, error) {
+	c, err := net.DialTimeout("unix", Socket, 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	c.SetDeadline(time.Now().Add(timeout))
+	b := binary.LittleEndian.AppendUint32(nil, uint32(cmd))
+	b = binary.LittleEndian.AppendUint32(b, uint32(4*len(args)))
+	for _, v := range args {
+		b = binary.LittleEndian.AppendUint32(b, uint32(v))
+	}
+	if _, err := c.Write(b); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// Format is a stream's settings. Zero leaves a value as it is.
+type Format struct{ W, H, Kbps, Fps, Gop int }
+
+// SetFormat changes a stream and starts it if it is not running. A change of size, rate or key frame
+// distance restarts it.
+func SetFormat(ch int, f Format) error {
+	const sameCodec, sameRateControl = 4, 3
+	return tell(cmdSetFormat, ch, f.W, f.H, f.Kbps, f.Fps, f.Gop, 0, 0, sameCodec, sameRateControl)
+}
+
+// StartStream starts a stream with the settings that sdkencode has for it.
+func StartStream(ch int) error { return tell(cmdStart, ch) }
+
+func tell(cmd int, args ...int) error {
+	c, err := request(MinTimeout, cmd, args...)
+	if err != nil {
+		return err
+	}
+	time.Sleep(500 * time.Millisecond) // it does not answer
+	return c.Close()
 }
 
 // attach maps a shared memory segment.

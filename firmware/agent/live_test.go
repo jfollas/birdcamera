@@ -6,6 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"birdcam-agent/mic"
+	"birdcam-agent/sdkenc"
 )
 
 type recUploader struct {
@@ -98,4 +101,95 @@ func TestLiveDisabledIsNoop(t *testing.T) {
 	if snapped.Load() != 0 {
 		t.Error("disabled Live still took snapshots")
 	}
+}
+
+type fakePush struct {
+	in     chan string
+	closed chan struct{}
+	once   sync.Once
+	mu     sync.Mutex
+	out    [][]byte
+}
+
+func (p *fakePush) WriteBinary(b []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.out = append(p.out, b)
+	return nil
+}
+func (p *fakePush) WriteText([]byte) error          { return nil }
+func (p *fakePush) SetReadDeadline(time.Time) error { return nil }
+func (p *fakePush) Close() error                    { p.once.Do(func() { close(p.closed) }); return nil }
+func (p *fakePush) Read() ([]byte, error) {
+	select {
+	case s := <-p.in:
+		return []byte(s), nil
+	case <-p.closed:
+		return nil, errors.New("closed")
+	}
+}
+func (p *fakePush) kinds() (video, sound int, first []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, b := range p.out {
+		if b[0] == msgVideo {
+			video++
+		} else {
+			sound++
+		}
+	}
+	if len(p.out) > 0 {
+		first = p.out[0]
+	}
+	return
+}
+
+type fakeVideo struct {
+	at     time.Duration
+	closed *atomic.Int32
+}
+
+func (v *fakeVideo) Close() { v.closed.Add(1) }
+func (v *fakeVideo) Next() ([]sdkenc.Frame, error) {
+	v.at += 25 * time.Millisecond
+	return []sdkenc.Frame{{Key: true, At: v.at, Data: []byte{0, 0, 0, 1, 0x67}}}, nil
+}
+
+func TestLiveSendsVideoOnlyWhileWatched(t *testing.T) {
+	withFastLive(t, func() ([]byte, error) { return []byte{0xFF, 0xD8}, nil })
+	var closed atomic.Int32
+	v := &fakeVideo{at: 0x01020304 * time.Millisecond, closed: &closed}
+	f0, l0, s0 := followVideo, latestSound, bufferedSound
+	followVideo = func() (videoSource, error) { return v, nil }
+	latestSound = func() time.Duration { return v.at }
+	bufferedSound = func(a, b time.Duration) []int16 { return make([]int16, int((b-a)*mic.Rate/time.Second)) }
+	defer func() { followVideo, latestSound, bufferedSound = f0, l0, s0 }()
+
+	up, p := &recUploader{}, &fakePush{in: make(chan string, 4), closed: make(chan struct{})}
+	lv := NewLive(up, true)
+	lv.dial = func() (pushConn, error) { return p, nil }
+	lv.Wake(time.Minute)
+	time.Sleep(100 * time.Millisecond)
+	if n, _, _ := p.kinds(); n != 0 || up.count() == 0 {
+		t.Fatalf("nobody watches: %d video frames, %d pictures", n, up.count())
+	}
+	p.in <- `{"t":"viewers","n":1}`
+	time.Sleep(150 * time.Millisecond)
+	pictures := up.count()
+	time.Sleep(500 * time.Millisecond)
+	video, sound, first := p.kinds()
+	if video < 10 || sound < 1 || up.count() != pictures {
+		t.Fatalf("watched: %d video, %d sound, %d more pictures", video, sound, up.count()-pictures)
+	}
+	if want := []byte{1, 1, 1, 2, 3, 4 + 25, 0, 0, 0, 1, 0x67}; string(first) != string(want) {
+		t.Fatalf("message %v, want %v", first, want)
+	}
+	p.in <- `{"t":"viewers","n":0}`
+	time.Sleep(100 * time.Millisecond)
+	video, _, _ = p.kinds()
+	time.Sleep(100 * time.Millisecond)
+	if n, _, _ := p.kinds(); n != video || closed.Load() != 1 || up.count() == pictures {
+		t.Fatalf("after the last viewer left: %d more video frames", n-video)
+	}
+	stopAndWait(t, lv)
 }
