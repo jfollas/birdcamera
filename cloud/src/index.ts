@@ -7,11 +7,17 @@ import { handleIngest } from "./ingest";
 import { handleApi } from "./api";
 import { HttpError, err, json } from "./util";
 import { APP_HTML } from "./app";
+import { purgeOldVisits } from "./storage";
 
 // Durable Object class must be exported from the Worker entry module.
 export { DeviceHub } from "./hub";
 
 export default {
+  /** Daily (wrangler.jsonc "triggers"): delete visits past their retention that nobody kept. */
+  async scheduled(_c: ScheduledController, env: Env): Promise<void> {
+    console.log("purged visits:", await purgeOldVisits(env));
+  },
+
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
 

@@ -45,3 +45,15 @@ export async function sha256Hex(s: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+const B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** A ULID: sorts by time, like the ones the camera makes. */
+export function ulid(now = Date.now()): string {
+  let t = "";
+  for (let i = 0; i < 10; i++) {
+    t = B32[now % 32] + t;
+    now = Math.floor(now / 32);
+  }
+  return t + [...crypto.getRandomValues(new Uint8Array(16))].map((b) => B32[b % 32]).join("");
+}

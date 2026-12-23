@@ -1,7 +1,10 @@
 // Client-facing routes (INTERFACES.md §4, behind Cloudflare Access). Auth = Access user email.
 import { Env, SpeciesGuess, VisitRecord, IdStatus, SCHEMA_VERSION } from "./types";
 import { accessUser } from "./auth";
-import { HttpError, json, match, matchRest, nowIso } from "./util";
+import { deleteShare, putShare } from "./share";
+import { deleteVisits, makeThumbKey, retentionDays } from "./storage";
+import { processJob } from "./id";
+import { HttpError, json, match, matchRest, nowIso, ulid } from "./util";
 
 export async function handleApi(req: Request, env: Env, url: URL): Promise<Response | null> {
   const p = url.pathname;
@@ -14,6 +17,22 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   {
     const m = match("/v1/events/:id", p);
     if (method === "GET" && m) return getEvent(req, env, url, m.id);
+    if (method === "DELETE" && m) return deleteEvent(req, env, m.id);
+  }
+  {
+    const m = match("/v1/events/:id/keep", p);
+    if (method === "PUT" && m) return putKeep(req, env, m.id);
+  }
+  {
+    const m = match("/v1/events/:id/share", p);
+    if (method === "PUT" && m) {
+      await putShare(req, env, m.id);
+      return getEvent(req, env, url, m.id);
+    }
+    if (method === "DELETE" && m) {
+      await deleteShare(req, env, m.id);
+      return getEvent(req, env, url, m.id);
+    }
   }
   {
     const m = match("/v1/events/:id/label", p);
@@ -21,10 +40,15 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   }
   if (method === "GET" && p === "/v1/species") return species(req, env);
   if (method === "GET" && p === "/v1/stats") return stats(req, env, url);
+  if (method === "GET" && p === "/v1/summary") return summary(req, env, url);
   if (method === "GET" && p === "/v1/devices") return devices(req, env);
   {
     const m = match("/v1/devices/:id/wake", p);
     if (method === "POST" && m) return deviceWake(req, env, m.id);
+  }
+  {
+    const m = match("/v1/devices/:id/snap", p);
+    if (method === "POST" && m) return snap(req, env, url, m.id);
   }
   {
     const m = match("/v1/devices/:id/link", p);
@@ -42,11 +66,10 @@ async function liveFrame(req: Request, env: Env, url: URL): Promise<Response> {
   const device = url.searchParams.get("device") ?? "feeder-01";
   const obj = await env.BUCKET.get(`${device}/live/latest.jpg`);
   if (!obj) return new Response(null, { status: 204 });
-  const ts = await env.STATE.get(`live:ts:${device}`);
   const h = new Headers();
   h.set("content-type", "image/jpeg");
   h.set("cache-control", "no-store");
-  if (ts) h.set("x-frame-age-ms", String(Date.now() - Number(ts)));
+  h.set("x-frame-age-ms", String(Math.max(Date.now() - obj.uploaded.getTime(), 0)));
   return new Response(obj.body, { headers: h });
 }
 
@@ -81,6 +104,9 @@ interface VisitRow {
   id_notes: string | null;
   ided_at: string | null;
   keep: number;
+  created_at: string;
+  share_url: string | null;
+  share_until: number | null;
 }
 
 function mediaUrl(origin: string, key: string | null): string | undefined {
@@ -109,6 +135,8 @@ async function toVisit(
       confidence: r.confidence,
     }));
 
+  const shared = row.share_url && row.share_until && row.share_until > Date.now() ? row.share_until : 0;
+  const purge = Math.max(Date.parse(row.created_at) + retentionDays(env) * DAY_MS, shared);
   return {
     schemaVersion: SCHEMA_VERSION,
     eventId: row.event_id,
@@ -128,8 +156,13 @@ async function toVisit(
       idedAt: row.ided_at ?? undefined,
     },
     flags: { firstOfSpecies: false, rare: false }, // computed at ID time; summarized here later
+    keep: !!row.keep,
+    purgeAt: row.keep ? undefined : new Date(purge).toISOString(),
+    share: shared ? { url: row.share_url!, until: new Date(shared).toISOString() } : undefined,
   };
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function listEvents(req: Request, env: Env, url: URL): Promise<Response> {
   await accessUser(req, env);
@@ -143,9 +176,13 @@ async function listEvents(req: Request, env: Env, url: URL): Promise<Response> {
   const binds: unknown[] = [];
   if (cursor) { where.push("v.event_id < ?"); binds.push(cursor); }
   if (device) { where.push("v.device_id = ?"); binds.push(device); }
+  if (q.get("media") === "clip") where.push("v.clip_key IS NOT NULL");
+  if (q.get("media") === "photo") where.push("v.clip_key IS NULL");
+  if (q.get("kept") === "1") where.push("v.keep = 1");
+  if (q.get("birds") === "1") where.push("v.status <> 'no_bird'");
   let sql = `SELECT v.* FROM visits v`;
   if (speciesId) {
-    sql += ` JOIN visit_species s ON s.event_id = v.event_id AND s.species_id = ?`;
+    sql += ` JOIN visit_species s ON s.event_id = v.event_id AND s.rank = 1 AND s.species_id = ?`;
     binds.unshift(speciesId); // first bind
   }
   if (where.length) sql += ` WHERE ${where.join(" AND ")}`;
@@ -188,6 +225,62 @@ async function getEvent(req: Request, env: Env, url: URL, id: string): Promise<R
   await accessUser(req, env);
   const row = await env.DB.prepare(`SELECT * FROM visits WHERE event_id=?`).bind(id).first<VisitRow>();
   if (!row) throw new HttpError(404, "unknown_event");
+  return json(await toVisit(env, url.origin, row));
+}
+
+/** Keep a visit from the automatic cleanup, or stop keeping it. */
+async function putKeep(req: Request, env: Env, id: string): Promise<Response> {
+  await accessUser(req, env);
+  const body = (await req.json().catch(() => null)) as { keep?: unknown } | null;
+  if (typeof body?.keep !== "boolean") throw new HttpError(400, "missing_keep");
+  const row = await env.DB.prepare(`UPDATE visits SET keep=? WHERE event_id=? RETURNING *`)
+    .bind(body.keep ? 1 : 0, id)
+    .first<VisitRow>();
+  if (!row) throw new HttpError(404, "unknown_event");
+  return json(await toVisit(env, new URL(req.url).origin, row));
+}
+
+/** Delete a visit and its photo and clip for good. */
+async function deleteEvent(req: Request, env: Env, id: string): Promise<Response> {
+  await accessUser(req, env);
+  const row = await env.DB.prepare(`SELECT * FROM visits WHERE event_id=?`).bind(id).first<VisitRow>();
+  if (!row) throw new HttpError(404, "unknown_event");
+  await deleteVisits(env, [row]);
+  return json({ ok: true });
+}
+
+const SNAP_MAX_AGE_MS = 10_000;
+
+/** Save the current live frame as a kept photo. The camera must be sending frames right now. */
+async function snap(req: Request, env: Env, url: URL, deviceId: string): Promise<Response> {
+  await accessUser(req, env);
+  if (!/^[\w-]{1,64}$/.test(deviceId)) throw new HttpError(400, "bad_device");
+  const frame = await env.BUCKET.get(`${deviceId}/live/latest.jpg`);
+  if (!frame || Date.now() - frame.uploaded.getTime() > SNAP_MAX_AGE_MS) throw new HttpError(409, "no_live_frame");
+  const bytes = await frame.arrayBuffer();
+
+  const eventId = "evt_" + ulid();
+  const at = nowIso();
+  const stillKey = `${deviceId}/${at.slice(0, 10).replace(/-/g, "/")}/${eventId}/still.jpg`;
+  const thumbKey = makeThumbKey(stillKey);
+  const jpeg = { httpMetadata: { contentType: "image/jpeg" } };
+  await Promise.all([env.BUCKET.put(stillKey, bytes, jpeg), env.BUCKET.put(thumbKey, bytes, jpeg)]);
+  await env.DB.prepare(
+    `INSERT INTO visits (event_id, device_id, started_at, trigger, status, still_key, thumb_key, keep)
+     VALUES (?,?,?,'snap','queued',?,?,1)`,
+  )
+    .bind(eventId, deviceId, at, stillKey, thumbKey)
+    .run();
+  try {
+    await processJob(env, { eventId, deviceId, stillKey });
+  } catch (e) {
+    console.error("inline id failed", eventId, e); // the photo is saved either way
+    await env.DB.prepare(`UPDATE visits SET status='failed', id_notes=? WHERE event_id=?`)
+      .bind(String(e).slice(0, 200), eventId)
+      .run();
+  }
+  const row = await env.DB.prepare(`SELECT * FROM visits WHERE event_id=?`).bind(eventId).first<VisitRow>();
+  if (!row) throw new HttpError(404, "unknown_event"); // deleted meanwhile
   return json(await toVisit(env, url.origin, row));
 }
 
@@ -263,6 +356,41 @@ async function stats(req: Request, env: Env, url: URL): Promise<Response> {
     ).all()
   ).results;
   return json({ schemaVersion: SCHEMA_VERSION, range, byHour, topSpecies });
+}
+
+/** Counts for the web app: today (from `since`, the start of the user's day) and the whole gallery. */
+async function summary(req: Request, env: Env, url: URL): Promise<Response> {
+  await accessUser(req, env);
+  const device = url.searchParams.get("device") ?? "feeder-01";
+  const t = Date.parse(url.searchParams.get("since") ?? "");
+  if (Number.isNaN(t)) throw new HttpError(400, "bad_since");
+  const since = new Date(t).toISOString();
+  const [counts, todaySpecies, speciesList] = await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS total, COUNT(clip_key) AS clips,
+              COUNT(CASE WHEN started_at >= ?1 AND status <> 'no_bird' THEN 1 END) AS visits,
+              COUNT(CASE WHEN started_at >= ?1 AND keep = 1 THEN 1 END) AS kept
+         FROM visits WHERE device_id = ?2`,
+    ).bind(since, device),
+    env.DB.prepare(
+      `SELECT COUNT(DISTINCT s.species_id) AS n FROM visits v
+         JOIN visit_species s ON s.event_id = v.event_id AND s.rank = 1
+        WHERE v.device_id = ? AND v.started_at >= ? AND v.status = 'identified'`,
+    ).bind(device, since),
+    env.DB.prepare(
+      `SELECT s.species_id AS speciesId, MAX(s.common_name) AS commonName, COUNT(*) AS n FROM visits v
+         JOIN visit_species s ON s.event_id = v.event_id AND s.rank = 1
+        WHERE v.device_id = ? GROUP BY s.species_id ORDER BY n DESC LIMIT 8`,
+    ).bind(device),
+  ]);
+  const c = counts.results[0] as { total: number; clips: number; visits: number; kept: number };
+  return json({
+    schemaVersion: SCHEMA_VERSION,
+    today: { visits: c.visits, species: todaySpecies.results[0].n, kept: c.kept },
+    gallery: { total: c.total, clips: c.clips, photos: c.total - c.clips, species: speciesList.results },
+    retentionDays: retentionDays(env),
+    shareDays: env.SHARES ? Number(env.SHARE_DAYS) || 30 : 0, // 0: no sharing
+  });
 }
 
 async function devices(req: Request, env: Env): Promise<Response> {

@@ -127,8 +127,7 @@ Life-list and stats are queries over these (e.g., `GET /v1/species` =
 
 ## 6. Storage lifecycle & cost discipline
 
-- R2 **lifecycle rule:** expire objects after 30 days unless tagged `keep`.
-- Tag `keep` on: first-of-species, user favorites, rare visitors.
+- A daily job in the Worker deletes visits 14 days after upload unless marked `keep` (README, Cleanup).
 - One event ≈ 3–4 Class-A writes (still, clip, thumb, [audio]); prune aggressively via the
   Workers AI gate so junk events don't consume ops or storage.
 - Target steady-state < 10 GB so storage stays free; overflow is ~$0.015/GB-mo (pennies).

@@ -57,12 +57,16 @@ npx wrangler kv key put --namespace-id b6c6864889f1407fb0a29f604a3fb1b9 "$TOKEN"
 echo "device token: $TOKEN"     # put this in the camera's /config/birdcam-agent.conf
 ```
 
-## R2 lifecycle (30-day expiry, INTERFACES §6)
-Set a lifecycle rule on the `birdcam` bucket to expire objects after 30 days; pin keepers by
-copying them under a `keep/` prefix or tagging (see SPEC §6). Configure in the dashboard or:
-```bash
-npx wrangler r2 bucket lifecycle add birdcam --expire-days 30   # verify exact flag for your wrangler
-```
+## Cleanup
+A daily job (`triggers` in `wrangler.jsonc`, `purgeOldVisits` in `src/storage.ts`) deletes visits and their
+media 14 days after upload (`RETENTION_DAYS`) unless they are marked Keep. Do not also add an R2
+lifecycle rule for these files: it goes by age and folder only, so it would delete kept ones.
+
+## Public links
+"Share" makes a link to one visit that works without signing in, for `SHARE_DAYS` (30). The pages are served
+by a separate Worker, `shared-pages`, on its own hostname; it is not in this repo. This Worker calls its
+`Shares` class (`share`, `stop`; the shape is in `src/share.ts`) over the `SHARES` service binding. Remove
+`services` from `wrangler.jsonc` to run without sharing. A shared visit is not cleaned up while its link lasts.
 
 ## Notes / TODO
 - **Images**: `src/storage.ts` currently passthrough-copies the thumbnail and sends the full

@@ -89,7 +89,9 @@ Stored in D1 and returned by the API. It is the **event JSON enriched** with the
     "notes": "male, on left perch",             // optional free text from the multimodal pass
     "idedAt": "2026-12-21T14:03:24.100Z"
   },
-  "flags": { "firstOfSpecies": false, "rare": false }
+  "flags": { "firstOfSpecies": false, "rare": false },
+  "keep": false,
+  "purgeAt": "2027-01-04T14:03:22.000Z"        // when the cleanup may delete it; absent when kept
 }
 ```
 
@@ -129,7 +131,12 @@ Base path `/v1`. All responses JSON. Auth in §5.
 ### Client-facing (user session via Access)
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/events?cursor=&limit=&species=&from=&to=` | paged visit list (newest first) |
+| `GET` | `/v1/events?device=&cursor=&limit=&species=&media=clip\|photo&kept=1&birds=1` | paged visit list (newest first); `birds=1` leaves out `no_bird` |
+| `PUT` | `/v1/events/{eventId}/keep` | `{"keep":bool}`: keep a visit from the automatic cleanup |
+| `PUT` | `/v1/events/{eventId}/share` | create or renew a public link (`{"tz":"America/New_York"}` for the day shown); returns the visit with `share: {url, until}` |
+| `DELETE` | `/v1/events/{eventId}/share` | end the link at once |
+| `DELETE` | `/v1/events/{eventId}` | delete a visit and its media for good |
+| `GET` | `/v1/summary?device=&since=` | counts for the app: since `since` (start of the user's day), and the whole gallery |
 | `GET` | `/v1/events/{eventId}` | one visit record (§3) |
 | `GET` | `/v1/species` | life-list: every species seen + counts + first/last seen |
 | `GET` | `/v1/stats?range=day|week|season` | aggregates for charts (by hour, by species) |
@@ -137,6 +144,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `POST`| `/v1/events/{eventId}/label` | user correction of a species (feeds future tuning) |
 | `GET` | `/v1/devices` | camera list + last heartbeat/battery |
 | `POST`| `/v1/devices/{deviceId}/wake` | ask a camera to wake for a live look (§6a) |
+| `POST`| `/v1/devices/{deviceId}/snap` | save the current live frame (640×360) as a kept photo; 409 `no_live_frame` if older than 10 s |
 | `GET` | `/v1/devices/{deviceId}/link` | link status: connected now, last seen, queued wakes, `wakeable` (chip connected) |
 
 Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
@@ -193,8 +201,8 @@ r2://birdcam/
       audio.aac          # optional (phase 5)
 ```
 
-- **Lifecycle:** default object expiry 30 days (R2 lifecycle rule). Exceptions pinned by a
-  `keep` tag: `firstOfSpecies`, user-favorited, rare visitors.
+- **Lifecycle:** a daily job in the Worker deletes visits and their media `RETENTION_DAYS` (14) after
+  upload, except those with `keep` set. Do not add an R2 lifecycle rule: it cannot see `keep`.
 - **Class A ops** (writes) are the scarce free-tier resource — one event = ~3 writes; stays
   well under 1M/month at feeder scale.
 

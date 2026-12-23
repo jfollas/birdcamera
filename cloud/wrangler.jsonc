@@ -16,8 +16,13 @@
     "AI_MODEL": "claude-haiku-5-5",
     "GATE_MODEL": "@cf/microsoft/resnet-50",
     "LOCAL_ID_URL": "", // set when ID_BACKEND=local
+    "SHARE_DAYS": "30", // how long a public link to a visit lasts
+    "RETENTION_DAYS": "14", // delete visits this long after upload unless marked "keep"
     "RARE_SPECIES": "" // comma-separated speciesId slugs flagged "rare"
   },
+
+  // Daily cleanup of old visits (src/storage.ts purgeOldVisits)
+  "triggers": { "crons": ["17 9 * * *"] },
 
   "r2_buckets": [
     { "binding": "BUCKET", "bucket_name": "birdcam" }
@@ -36,6 +41,10 @@
     { "binding": "TOKENS", "id": "b6c6864889f1407fb0a29f604a3fb1b9" },
     { "binding": "STATE", "id": "c3f6c42a424948b494497e6f2d601f6e" }
   ],
+
+  // Public links to single visits, served by a separate Worker (src/share.ts). Remove this block to
+  // run without sharing.
+  "services": [{ "binding": "SHARES", "service": "shared-pages", "entrypoint": "Shares" }],
 
   "ai": { "binding": "AI" },
 

@@ -1,344 +1,794 @@
-// The live-view web app (client/SPEC.md §3.1), served from the Worker at "/" behind Access.
+// The web app (client/SPEC.md §3.1), served from the Worker at "/" behind Access.
 // One page, no build step, no framework — talks only to the §4 client API, same origin so the
-// Access session cookie rides along. "Watch" wakes the camera (POST /v1/devices/{id}/wake) and
-// polls the near-live snapshot (GET /v1/live/frame); a recent-visits strip uses GET /v1/events and
-// opens each visit's video clip, or its photo, in a viewer.
+// Access session cookie rides along. Two views: Live ("Watch" wakes the camera and polls the
+// near-live frame) and Gallery (#gallery: filter, keep and delete visits). Colors, type and spacing
+// follow the "PerchCam" Stitch design. No backslashes or backticks in here: it is a template literal.
 export const APP_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="color-scheme" content="light dark" />
-<title>Feeder Live</title>
+<meta name="color-scheme" content="light" />
+<meta name="theme-color" content="#ffffff" />
+<title>PerchCam</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Karla:wght@400;700&family=Source+Serif+4:wght@600&display=swap" />
 <style>
   :root {
-    --bg: #f6f7f5; --panel: #fff; --ink: #1a1c1a; --muted: #5c635c; --line: #e3e6e1;
-    --accent: #2f7d4f; --accent-ink: #fff; --live: #2f7d4f; --warn: #b4690e; --off: #8a8f88;
-    --shadow: 0 1px 3px rgba(0,0,0,.08), 0 8px 24px rgba(0,0,0,.06);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #14161a; --panel: #1d2026; --ink: #e9ece9; --muted: #9aa29a; --line: #2b2f36;
-      --accent: #4bbd77; --accent-ink: #06120a; --live: #4bbd77; --warn: #e0a24a; --off: #6b716a;
-      --shadow: 0 1px 3px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.35);
-    }
+    --primary: #023727; --on-primary: #fff; --primary-container: #1f4e3d;
+    --secondary: #994703;
+    --stage: #172b24; --on-stage: #f4fff8; --stage-muted: #a0d1bb;
+    --success: #1f7a4c; --success-container: #d9f2e4; --on-success-container: #0b3d24;
+    --warning: #b45309; --live: #dc2626;
+    --error: #ba1a1a; --error-container: #ffdad6; --on-error-container: #93000a;
+    --surface: #f0fcf5; --sheet: #fff; --low: #eaf7ef; --container: #e4f1e9;
+    --ink: #131e19; --ink-2: #414944; --outline: #717974; --line: #c0c8c3;
+    --serif: "Source Serif 4", Georgia, serif;
+    --sans: Karla, system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    --fast: 120ms ease-out;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body {
-    margin: 0; background: var(--bg); color: var(--ink);
-    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    padding: max(16px, env(safe-area-inset-top)) 16px 32px;
-  }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
-  .sub { color: var(--muted); font-size: 13px; }
-  .status { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-  .pill {
-    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
-    background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--muted);
-  }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); }
-  .dot.on { background: var(--live); } .dot.warn { background: var(--warn); }
-  .stage {
-    position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 14px;
-    overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--line);
-  }
-  .stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .overlay {
-    position: absolute; inset: 0; display: grid; place-content: center; text-align: center;
-    color: #cfd4cd; gap: 6px; padding: 24px; background: radial-gradient(60% 60% at 50% 45%, #1c1f22, #000);
-  }
-  .overlay.hidden { display: none; }
-  .overlay .big { font-size: 15px; color: #e9ece9; }
-  .badge {
-    position: absolute; left: 10px; top: 10px; display: none; align-items: center; gap: 6px;
-    padding: 4px 9px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; font-size: 12px;
-    backdrop-filter: blur(4px);
-  }
-  .badge.show { display: inline-flex; }
-  .badge .dot { background: #ff4d4d; animation: pulse 1.4s infinite; }
-  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
-  .controls { display: flex; gap: 10px; align-items: center; margin: 14px 0 8px; }
-  button {
-    font: inherit; font-weight: 600; cursor: pointer; border-radius: 11px; padding: 11px 18px;
-    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-  }
-  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  body { margin: 0; background: var(--surface); color: var(--ink); font: 400 14px/20px var(--sans); }
+  h1, h2, h3, p { margin: 0; }
+  button, a { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; padding: 0; }
   button:disabled { opacity: .5; cursor: default; }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .hint { color: var(--muted); font-size: 13px; }
-  h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin: 26px 0 10px; text-transform: uppercase; letter-spacing: .04em; }
-  .strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; scroll-snap-type: x proximity; }
-  .card { flex: 0 0 auto; width: 132px; scroll-snap-align: start; text-decoration: none; color: inherit; }
-  .card .thumb { width: 132px; height: 88px; border-radius: 10px; object-fit: cover; background: var(--line); display: block; border: 1px solid var(--line); }
-  .card .cap { font-size: 12px; margin-top: 5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .card .cap small { color: var(--muted); }
-  button.card { padding: 0; border: 0; background: none; border-radius: 10px; font-weight: 400; text-align: left; }
-  .card .pic { position: relative; display: block; }
-  .card .play {
-    position: absolute; right: 6px; bottom: 6px; display: inline-flex; align-items: center; gap: 5px;
-    padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.65); color: #fff; font-size: 11px; font-weight: 600;
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .icon.s { width: 15px; height: 15px; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 0 max(24px, env(safe-area-inset-right)) 0 max(24px, env(safe-area-inset-left)); }
+  .mono { font: 500 12px/16px var(--mono); letter-spacing: .2px; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+  .label { font: 700 12px/14px var(--sans); letter-spacing: .8px; text-transform: uppercase; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .between { justify-content: space-between; }
+  .wraps { flex-wrap: wrap; }
+  .desk { display: revert; } .phone { display: none !important; }
+
+  /* header */
+  header.top { background: var(--sheet); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 16px; padding-bottom: 16px; }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .emblem { width: 40px; height: 40px; border-radius: 50%; background: var(--primary); color: #fff; display: grid; place-items: center; flex: none; }
+  .emblem .icon { width: 22px; height: 22px; }
+  .brand strong { display: block; font: 600 22px/28px var(--serif); }
+  .seg { display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--container); border: 1px solid var(--line); }
+  .seg > * {
+    display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 16px; border-radius: 999px; text-decoration: none;
+    font: 700 13px/16px var(--sans); letter-spacing: .6px; text-transform: uppercase; color: var(--ink-2); transition: background-color var(--fast), color var(--fast);
   }
-  .play::before { content: ""; border-left: 7px solid #fff; border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
-  .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
-  .bars i { width: 3px; background: var(--line); border-radius: 1px; }
-  .bars i:nth-child(1) { height: 4px; } .bars i:nth-child(2) { height: 7px; }
-  .bars i:nth-child(3) { height: 9px; } .bars i:nth-child(4) { height: 12px; }
-  .bars i.lit { background: var(--live); } .bars.weak i.lit { background: var(--warn); }
-  dialog {
-    width: min(920px, calc(100vw - 24px)); max-width: none; padding: 0; border: 1px solid var(--line);
-    border-radius: 14px; background: var(--panel); color: var(--ink); overflow: hidden;
+  nav.seg > * { padding: 4px 24px; }
+  .seg > :hover { color: var(--ink); }
+  .seg > [aria-current="page"], .seg > [aria-pressed="true"] { background: var(--primary); color: #fff; }
+  .util { display: flex; align-items: center; gap: 16px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 4px 16px; border-radius: 999px;
+    background: var(--sheet); border: 1px solid var(--line); font: 700 13px/16px var(--sans); letter-spacing: .6px; text-transform: uppercase;
+    transition: background-color var(--fast);
   }
-  dialog::backdrop { background: rgba(0,0,0,.7); }
-  .vmedia { background: #000; aspect-ratio: 16 / 9; max-height: 75vh; width: 100%; }
+  .btn:hover:not(:disabled) { background: var(--low); }
+  .telemetry { background: var(--low); border-top: 1px solid var(--line); }
+  .telemetry .wrap { display: flex; gap: 8px; padding-top: 8px; padding-bottom: 8px; overflow-x: auto; scrollbar-width: none; }
+  .pill {
+    flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 16px; border-radius: 999px;
+    background: var(--sheet); border: 1px solid var(--line); color: var(--ink);
+  }
+  .pill .icon { color: var(--success); } .pill.warn .icon { color: var(--warning); }
+  .pill.quiet, .pill.quiet .icon { color: var(--ink-2); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--outline); flex: none; }
+  .dot.on { background: var(--success); }
+
+  main.wrap { padding-top: 24px; padding-bottom: max(40px, env(safe-area-inset-bottom)); }
+  .display { font: 600 40px/46px var(--serif); letter-spacing: -.5px; text-wrap: balance; }
+
+  /* live view */
+  .hero { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; }
+  .stage { min-width: 0; background: var(--stage); color: var(--on-stage); border: 1px solid var(--primary-container); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+  .stage .mono, .stage .hint { color: var(--stage-muted); }
+  .stage :focus-visible, dialog :focus-visible { outline-color: var(--on-stage); }
+  .finder { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; border: 1px solid rgba(160,209,187,.3); }
+  .finder > img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .finder::after { /* corner brackets */
+    content: ""; position: absolute; inset: 10px; pointer-events: none; opacity: .8;
+    --b: var(--on-stage); --w: 20px; --t: 2px;
+    background:
+      linear-gradient(var(--b) 0 0) 0 0 / var(--w) var(--t), linear-gradient(var(--b) 0 0) 0 0 / var(--t) var(--w),
+      linear-gradient(var(--b) 0 0) 100% 0 / var(--w) var(--t), linear-gradient(var(--b) 0 0) 100% 0 / var(--t) var(--w),
+      linear-gradient(var(--b) 0 0) 0 100% / var(--w) var(--t), linear-gradient(var(--b) 0 0) 0 100% / var(--t) var(--w),
+      linear-gradient(var(--b) 0 0) 100% 100% / var(--w) var(--t), linear-gradient(var(--b) 0 0) 100% 100% / var(--t) var(--w);
+    background-repeat: no-repeat;
+  }
+  .overlay { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 28px; text-align: center; color: var(--stage-muted); background: var(--stage); }
+  .overlay strong { font: 600 22px/28px var(--serif); color: var(--on-stage); }
+  /* top right: the camera prints its own clock into the top left of the picture */
+  .livetag { position: absolute; top: 18px; right: 18px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: var(--live); color: #fff; }
+  .livetag i { width: 8px; height: 8px; border-radius: 50%; background: #fff; animation: pulse 1.6s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .stale { position: absolute; right: 18px; bottom: 18px; padding: 4px 12px; border-radius: 999px; background: rgba(23,43,36,.88); border: 1px solid rgba(160,209,187,.4); }
+  .stage .stale { color: var(--on-stage); }
+  .controls { gap: 16px; } .controls .hint { flex: 1; }
+  .watch { min-height: 44px; padding: 8px 24px; border-color: transparent; background: var(--success); color: #fff; }
+  .watch:hover:not(:disabled) { background: var(--primary-container); }
+  .snap { background: var(--primary-container); color: var(--on-stage); border-color: rgba(160,209,187,.4); font-size: 12px; }
+  .snap:hover:not(:disabled) { background: var(--primary); }
+
+  .journal { display: flex; flex-direction: column; min-width: 0; }
+  .tab { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 5px 16px; margin-bottom: -1px; position: relative; background: var(--sheet); border: 1px solid var(--line); border-bottom: 0; border-radius: 12px 12px 0 0; color: var(--secondary); }
+  .sheet { flex: 1; display: flex; flex-direction: column; gap: 16px; padding: 24px; background: var(--sheet); border: 1px solid var(--line); border-radius: 0 16px 16px 16px; }
+  .sheet h2, .h-md { font: 600 22px/28px var(--serif); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); padding: 8px; border-radius: 12px; background: var(--low); border: 1px solid var(--line); text-align: center; }
+  .stats div + div { border-left: 1px solid var(--line); }
+  .stats b { display: block; font: 600 22px/28px var(--serif); font-variant-numeric: tabular-nums; }
+  .stats .label { color: var(--ink-2); }
+  .sight { width: 100%; display: flex; align-items: center; gap: 16px; padding: 8px; border-radius: 12px; background: var(--low); border: 1px solid var(--line); text-align: left; }
+  .sight + .sight { margin-top: 8px; }
+  .sight:hover, .card:hover { border-color: var(--primary); }
+  .sight img { width: 80px; height: 56px; object-fit: cover; border-radius: 6px; flex: none; background: var(--stage); }
+  .name { font: 700 15px/20px var(--sans); }
+  .sheet footer { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--line); }
+  .more { display: inline-flex; align-items: center; gap: 4px; color: var(--primary); text-decoration: none; }
+  .more:hover { text-decoration: underline; }
+  .empty { color: var(--ink-2); padding: 8px 0; }
+
+  section.recent { margin-top: 40px; }
+  .h-lg { font: 600 28px/34px var(--serif); letter-spacing: -.25px; }
+  .chip {
+    flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 16px; border-radius: 999px;
+    background: var(--sheet); border: 1px solid var(--line); color: var(--ink-2); transition: background-color var(--fast), color var(--fast);
+  }
+  .chip:hover { background: var(--low); }
+  .chip[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .strip { display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 64px) / 5); gap: 16px; margin-top: 16px; padding-bottom: 8px; overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: thin; }
+  .card { min-width: 0; display: flex; flex-direction: column; background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; text-align: left; transition: border-color var(--fast); }
+  .strip .card { scroll-snap-align: start; }
+  .strip .card:focus-visible, .pic:focus-visible { outline-offset: -3px; }
+  .pic { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--stage); }
+  .pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tag { position: absolute; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 999px; background: rgba(23,43,36,.88); color: var(--on-stage); }
+  .tag.br { right: 10px; bottom: 10px; } .tag.tl { left: 10px; top: 10px; }
+  .txt { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; }
+  .none { color: var(--ink-2); }
+
+  /* gallery */
+  .filters { margin-top: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--line); gap: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-top: 24px; }
+  .grid .txt { flex: 1; gap: 12px; padding: 16px; }
+  .grid h2 { font: 600 22px/28px var(--serif); overflow-wrap: anywhere; }
+  .state { flex: none; padding: 4px 8px; border-radius: 999px; background: var(--low); }
+  .state.kept { background: var(--success-container); color: var(--on-success-container); }
+  .grid .txt > .row { align-items: flex-start; }
+  .acts { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; }
+  .acts .chip { color: var(--ink); background: var(--low); }
+  .acts .chip[aria-pressed="true"] { color: #fff; background: var(--primary); }
+  .acts .chip[aria-pressed="true"] .icon { fill: currentColor; }
+  .acts .chip, .del { padding-left: 12px; padding-right: 12px; }
+  .del { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 16px; border-radius: 999px; color: var(--error); transition: background-color var(--fast); }
+  .del:hover { background: var(--error-container); color: var(--on-error-container); }
+  .del.sure { background: var(--error); color: #fff; }
+  .foot { text-align: center; margin-top: 24px; }
+
+  dialog { width: min(960px, calc(100vw - 24px)); max-width: none; padding: 16px; border: 1px solid var(--primary-container); border-radius: 16px; background: var(--stage); color: var(--on-stage); }
+  dialog[open] { animation: enter 240ms cubic-bezier(.2,0,0,1); }
+  dialog::backdrop { background: rgba(10,20,16,.75); }
+  @keyframes enter { from { opacity: 0; transform: translateY(12px); } }
+  .vmedia { aspect-ratio: 16 / 9; max-height: 75vh; width: 100%; border-radius: 12px; overflow: hidden; background: #000; }
   .vmedia video, .vmedia img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .vbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; }
-  .vbar .acts { display: flex; gap: 8px; }
-  .vbar button { padding: 8px 14px; }
-  .empty { color: var(--muted); font-size: 13px; }
-  @media (prefers-reduced-motion: reduce) { .badge .dot { animation: none; } }
+  .vbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; }
+  dialog .mono { color: var(--stage-muted); }
+  dialog.sheetd { width: min(460px, calc(100vw - 24px)); padding: 24px; background: var(--sheet); color: var(--ink); border-color: var(--line); }
+  .sheetd p { margin: 8px 0 16px; color: var(--ink-2); } .sheetd .row { flex-wrap: wrap; }
+  .sheetd :focus-visible { outline-color: var(--primary); }
+  .sheetd input { width: 100%; margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--low); color: var(--ink); font: 500 12px/16px var(--mono); }
+  .btn.go { background: var(--primary); color: #fff; border-color: var(--primary); } .btn.go:hover:not(:disabled) { background: var(--primary-container); }
+  .btn.stop { color: var(--error); }
+  .toast { position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 10px 18px; border-radius: 999px; background: #28332e; color: #e7f4ec; opacity: 0; visibility: hidden; transition: opacity 160ms, visibility 160ms; z-index: 5; }
+  .toast.show { opacity: 1; visibility: visible; }
+
+  @media (max-width: 1023px) {
+    .hero { grid-template-columns: minmax(0, 1fr); }
+    .strip { grid-auto-columns: 224px; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 767px) {
+    .desk { display: none !important; } .phone { display: revert !important; } .row.phone, .btn.phone { display: flex !important; }
+    .wrap { padding-left: 16px; padding-right: 16px; }
+    .bar { padding-top: 8px; padding-bottom: 8px; gap: 8px; }
+    .brand { gap: 8px; } .brand strong { font-size: 18px; line-height: 24px; }
+    .emblem { width: 32px; height: 32px; } .emblem .icon { width: 18px; height: 18px; }
+    nav.seg > * { min-height: 36px; padding: 4px 14px; font-size: 12px; }
+    .pill { padding: 4px 10px; min-height: 28px; }
+    main.wrap { padding-top: 16px; }
+    .display { font-size: 28px; line-height: 34px; letter-spacing: -.25px; }
+    .h-lg { font-size: 22px; line-height: 28px; }
+    .controls { flex-wrap: wrap; gap: 8px; } .controls .watch { flex: 1; }
+    .controls .hint { order: 3; flex: 0 0 100%; text-align: center; }
+    .controls .snap { width: 44px; height: 44px; padding: 0; } .controls .snap span { display: none; }
+    section.recent { margin-top: 24px; } .strip { margin-top: 8px; }
+    .today { margin-top: 24px; padding: 16px; background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; }
+    .scroll { flex-wrap: nowrap; overflow-x: auto; margin: 16px -16px 0; padding: 2px 16px 6px; scrollbar-width: none; }
+    .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-bird" viewBox="0 0 24 24"><path d="M16 7h.01M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20M20 7l2 .5-2 .5M10 18v3M14 17.75V21M7 18a6 6 0 0 0 3.84-10.61"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></symbol>
+  <symbol id="i-batt" viewBox="0 0 24 24"><rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2M6 10.500v3M9.500 10.500v3M13 10.500v3"/></symbol>
+  <symbol id="i-charge" viewBox="0 0 24 24"><path d="M7 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M14 7h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-4M22 11v2M11 6l-3 6h5l-3 6"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01M2 8.800a15 15 0 0 1 20 0M5 12.900a10 10 0 0 1 14 0M8.500 16.400a5 5 0 0 1 7 0"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.500l12 7.500-12 7.500z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect fill="currentColor" x="6" y="6" width="12" height="12" rx="1.500"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><path d="M14.500 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.500"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10.500l6-3.500v10l-6-3.500"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-keep" viewBox="0 0 24 24"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 1H8a2 2 0 0 1-2-1L5 6M10 11v6M14 11v6"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="wrap bar">
+    <div class="brand">
+      <span class="emblem"><svg class="icon" aria-hidden="true"><use href="#i-bird"/></svg></span>
+      <div><strong>PerchCam</strong><span class="mono" id="deviceName"></span></div>
+    </div>
+    <nav class="seg" aria-label="Views">
+      <a href="#live" id="navLive">Live</a>
+      <a href="#gallery" id="navGallery">Gallery</a>
+    </nav>
+    <div class="util desk"><div class="util">
+      <span class="mono" id="clock"></span>
+      <button class="btn" id="shareBtn"><svg class="icon" aria-hidden="true"><use href="#i-share"/></svg>Share</button>
+    </div></div>
+  </div>
+  <div class="telemetry"><div class="wrap">
+    <span class="pill mono"><span class="dot" id="connDot"></span><span id="connText">checking…</span></span>
+    <span class="pill mono" id="battPill" hidden><svg class="icon s" aria-hidden="true"><use id="battIcon" href="#i-batt"/></svg><span id="battText"></span></span>
+    <span class="pill mono" id="wifiPill" hidden><svg class="icon s" aria-hidden="true"><use href="#i-wifi"/></svg><span id="wifiText"></span></span>
+    <span class="pill mono quiet" id="seenPill" hidden><svg class="icon s" aria-hidden="true"><use href="#i-clock"/></svg><span id="seenText"></span></span>
+  </div></div>
+</header>
+
+<main class="wrap" id="viewLive">
+  <div class="hero">
+    <section class="stage" aria-label="Live camera">
+      <div class="row between"><h1 class="display">Feeder Live</h1><span class="mono" id="frameInfo"></span></div>
+      <div class="finder">
+        <img id="frame" alt="Picture from the feeder camera" hidden />
+        <span class="livetag label" id="liveTag" hidden><i></i>Live</span>
+        <span class="stale mono" id="staleTag" hidden></span>
+        <div class="overlay" id="overlay"><strong id="ovTitle">Camera is asleep</strong><span id="ovBody">Press Watch to wake it.</span></div>
+      </div>
+      <div class="row controls">
+        <button class="btn watch" id="watchBtn"><svg class="icon" aria-hidden="true"><use id="watchIcon" href="#i-play"/></svg><span id="watchLabel">Watch</span></button>
+        <span class="hint" id="watchHint">~1 frame/sec while watching · keeps the camera awake</span>
+        <button class="btn snap" id="snapBtn" aria-label="Snap photo" title="Start watching first" disabled><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg><span>Snap photo</span></button>
+      </div>
+    </section>
+
+    <aside class="journal desk" aria-label="Today">
+      <div style="display:flex;flex-direction:column;height:100%">
+        <div class="tab label"><svg class="icon s" aria-hidden="true"><use href="#i-spark"/></svg>Field journal · Today</div>
+        <div class="sheet">
+          <div class="row between"><h2>Today’s highlights</h2><span class="mono" id="todayDate"></span></div>
+          <div class="stats">
+            <div><b id="nVisits">–</b><span class="label">Visits</span></div>
+            <div><b id="nSpecies">–</b><span class="label">Species</span></div>
+            <div><b id="nKept" style="color:var(--secondary)">–</b><span class="label">Kept</span></div>
+          </div>
+          <div id="sights"></div>
+          <footer class="row between"><span id="galleryNote"></span>
+            <a class="more label" href="#gallery">Open gallery<svg class="icon s" aria-hidden="true"><use href="#i-next"/></svg></a></footer>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <section class="recent" aria-label="Recent visits">
+    <div class="row between wraps">
+      <h2 class="h-lg">Recent visits</h2>
+      <div class="desk"><div class="row" id="stripFilter" role="group" aria-label="Filter recent visits"></div></div>
+      <a class="phone more label" href="#gallery">See all</a>
+    </div>
+    <div class="strip" id="strip"><span class="empty">Loading…</span></div>
+  </section>
+
+  <section class="today row between phone">
+    <div><div class="label" style="color:var(--secondary);margin-bottom:4px">Today’s journal</div><div class="name" id="todayLine"></div></div>
+    <a class="chip label" href="#gallery" style="text-decoration:none;color:var(--primary)">Gallery</a>
+  </section>
+</main>
+
+<main class="wrap" id="viewGallery" hidden>
+  <div class="row between wraps" style="align-items:flex-end;gap:16px">
     <div>
-      <h1>Feeder&nbsp;Live</h1>
-      <div class="sub" id="deviceName">feeder-01</div>
+      <h1 class="display">Photos &amp; Clips</h1>
+      <p id="retention" style="color:var(--ink-2);margin-top:4px"></p>
     </div>
-    <div class="sub" id="clock"></div>
-  </header>
-
-  <div class="status" id="status">
-    <span class="pill"><span class="dot" id="connDot"></span><span id="connText">checking…</span></span>
-    <span class="pill" id="battPill" hidden><span>🔋</span><span id="battText"></span></span>
-    <span class="pill" id="wifiPill" hidden><span class="bars" id="wifiBars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="wifiText"></span></span>
-    <span class="pill" id="seenPill" hidden><span id="seenText"></span></span>
+    <div class="desk"><div class="seg" id="mediaTabs" role="group" aria-label="Photos or clips"></div></div>
   </div>
-
-  <div class="stage">
-    <div class="badge" id="liveBadge"><span class="dot"></span>LIVE</div>
-    <img id="frame" alt="Live view from the feeder camera" hidden />
-    <div class="overlay" id="overlay">
-      <div class="big" id="ovTitle">Camera is asleep</div>
-      <div id="ovBody">Tap <strong>Watch</strong> to wake it and start a near-live view.</div>
+  <div class="desk"><div class="filters row between wraps">
+    <div class="row wraps" id="speciesChips" role="group" aria-label="Species"></div>
+    <div class="row">
+      <button class="chip label" id="keptBtn" aria-pressed="false"><svg class="icon s" aria-hidden="true"><use href="#i-keep"/></svg>Kept only</button>
+      <button class="chip label" id="birdsBtn" aria-pressed="false"><svg class="icon s" aria-hidden="true"><use href="#i-filter"/></svg>Hide no-bird</button>
     </div>
-  </div>
-
-  <div class="controls">
-    <button class="primary" id="watchBtn">Watch</button>
-    <span class="hint" id="watchHint">~1 frame/sec while watching · keeps the camera awake</span>
-  </div>
-
-  <h2>Recent visits</h2>
-  <div class="strip" id="strip"><span class="empty">Loading…</span></div>
-</div>
+  </div></div>
+  <div class="phone row scroll" id="phoneChips" role="group" aria-label="Filter"></div>
+  <div class="grid" id="grid"></div>
+  <div class="foot"><p class="empty" id="gridNote" role="status"></p><button class="btn" id="moreBtn" hidden>Load more</button></div>
+</main>
 
 <dialog id="viewer" aria-labelledby="vTitle">
   <div class="vmedia" id="vMedia"></div>
   <div class="vbar">
-    <div><strong id="vTitle"></strong><div class="sub" id="vWhen"></div></div>
-    <div class="acts">
-      <button id="vSwap" hidden></button>
-      <button id="vClose">Close</button>
-    </div>
+    <div><div class="h-md" id="vTitle"></div><div class="mono" id="vWhen"></div></div>
+    <div class="row"><button class="btn snap" id="vShare" hidden>Share</button><button class="btn snap" id="vSwap" hidden></button><button class="btn snap" id="vClose">Close</button></div>
   </div>
 </dialog>
+<dialog id="shareDlg" class="sheetd" aria-labelledby="sTitle">
+  <div class="h-md" id="sTitle"></div>
+  <p id="sText"></p>
+  <input id="sUrl" readonly aria-label="Link" hidden />
+  <div class="row">
+    <button class="btn go" id="sMake">Create link</button>
+    <button class="btn go" id="sSend" hidden>Send</button>
+    <button class="btn" id="sCopy" hidden>Copy link</button>
+    <button class="btn stop" id="sStop" hidden>Stop sharing</button>
+    <button class="btn" id="sClose">Close</button>
+  </div>
+</dialog>
+<div class="toast" id="toast" role="status"></div>
 
 <script>
 (function () {
   "use strict";
   var DEVICE = new URLSearchParams(location.search).get("device") || "feeder-01";
+  var DEV = encodeURIComponent(DEVICE);
   var FRAME_MS = 1000;      // poll the live frame ~1/sec
   var STATUS_MS = 5000;     // refresh status every 5s
   var REWAKE_MS = 45000;    // extend the wake before its 120s window lapses
   var WAKE_TTL = 120;
+  var FRESH_MS = 8000;      // an older frame is not live
+  var DAY = 86400000;
 
   var $ = function (id) { return document.getElementById(id); };
-  var watching = false, frameUrl = null;
-  var frameTimer = null, statusTimer = null, rewakeTimer = null;
 
-  $("deviceName").textContent = DEVICE;
-
-  function api(path, opts) {
-    return fetch(path, Object.assign({ credentials: "same-origin" }, opts || {}));
+  // ---- helpers ------------------------------------------------------------
+  function api(path, opts) { return fetch(path, Object.assign({ credentials: "same-origin" }, opts || {})); }
+  function getJson(path) {
+    return api(path).then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.json(); });
+  }
+  function send(method, path, body) {
+    return api(path, { method: method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error(d.error || "status " + r.status);
+          return d;
+        });
+      });
+  }
+  // el("div", "class", child or text, ...): text is never parsed as HTML
+  function el(tag, cls) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    for (var i = 2; i < arguments.length; i++) if (arguments[i] != null) e.append(arguments[i]);
+    return e;
+  }
+  function icon(name) {
+    var NS = "http://www.w3.org/2000/svg";
+    var s = document.createElementNS(NS, "svg"), u = document.createElementNS(NS, "use");
+    s.setAttribute("class", "icon s"); s.setAttribute("aria-hidden", "true");
+    u.setAttribute("href", "#i-" + name); s.append(u);
+    return s;
   }
   function fmtAgo(ms) {
-    if (ms == null) return "";
-    var s = Math.round(ms / 1000);
+    var s = Math.max(Math.round(ms / 1000), 0);
     if (s < 60) return s + "s ago";
-    var m = Math.round(s / 60);
-    if (m < 60) return m + "m ago";
-    return Math.round(m / 60) + "h ago";
+    if (s < 3600) return Math.round(s / 60) + "m ago";
+    if (s < 172800) return Math.round(s / 3600) + "h ago";
+    return Math.round(s / 86400) + "d ago";
+  }
+  function plural(n, one) { return n + " " + one + (n === 1 ? "" : "s"); }
+  var toastTimer;
+  function toast(text) {
+    $("toast").textContent = text; $("toast").classList.add("show");
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { $("toast").classList.remove("show"); }, 3500);
+  }
+
+  // ---- visits -------------------------------------------------------------
+  function isBird(v) { return v.id.status !== "no_bird"; }
+  function title(v) {
+    var s = v.id.status, top = v.id.species[0], name = top && (top.commonName || top.speciesId);
+    if (s === "no_bird") return "No bird";
+    if (name) return s === "identified" ? name : "Possibly " + name;
+    return s === "pending" || s === "queued" ? "Not identified yet" : "Unidentified";
+  }
+  function day(v) { return new Date(v.startedAt).toLocaleDateString([], { month: "short", day: "numeric" }); }
+  function time(v) { return new Date(v.startedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
+  function length(v) {
+    var s = Math.max(Math.round((v.durationMs || 0) / 1000), 1);
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+  function thumb(v) {
+    var i = el("img"); i.loading = "lazy"; i.alt = "";
+    i.onerror = function () { i.remove(); };
+    var src = v.media.thumbUrl || v.media.stillUrl;
+    if (src) i.src = src;
+    return i;
   }
 
   // ---- status -------------------------------------------------------------
-  function setConn(state, text) {
-    $("connDot").className = "dot" + (state === "on" ? " on" : state === "warn" ? " warn" : "");
-    $("connText").textContent = text;
-  }
+  function setConn(on, text) { $("connDot").className = "dot" + (on ? " on" : ""); $("connText").textContent = text; }
   function loadStatus() {
-    api("/v1/devices/" + encodeURIComponent(DEVICE) + "/link").then(function (r) {
-      return r.ok ? r.json() : null;
-    }).then(function (s) {
-      if (!s) { setConn("off", "status unavailable"); return; }
-      if (s.connected) setConn("on", "awake · linked");
-      else setConn("off", "asleep");
+    getJson("/v1/devices/" + DEV + "/link").then(function (s) {
+      setConn(s.connected, s.connected ? "awake · linked" : "asleep");
       if (s.lastSeenMs) { $("seenPill").hidden = false; $("seenText").textContent = "seen " + fmtAgo(Date.now() - s.lastSeenMs); }
-    }).catch(function () { setConn("off", "offline"); });
+    }).catch(function () { setConn(false, "status unavailable"); });
 
-    api("/v1/devices").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-      if (!d || !d.devices) return;
-      var dev = d.devices.filter(function (x) { return x.device_id === DEVICE; })[0] || d.devices[0];
-      if (dev && dev.battery_mv != null) {
+    getJson("/v1/devices").then(function (d) {
+      var dev = d.devices.filter(function (x) { return x.device_id === DEVICE; })[0];
+      if (!dev) return;
+      if (dev.battery_mv != null) {
         $("battPill").hidden = false;
-        $("battText").textContent = (dev.battery_mv / 1000).toFixed(2) + " V" + (dev.charging ? " ⚡" : "");
+        $("battText").textContent = (dev.battery_mv / 1000).toFixed(2) + " V";
+        $("battPill").title = dev.charging ? "Charging" : "On battery";
+        $("battIcon").setAttribute("href", dev.charging ? "#i-charge" : "#i-batt");
       }
-      if (dev) showWifi(dev.rssi);
+      showWifi(dev.rssi);
     }).catch(function () {});
   }
-
   // Signal at the camera's last check-in, in dBm: nearer to 0 is stronger.
   function showWifi(rssi) {
     $("wifiPill").hidden = !(rssi < 0);
     if (!(rssi < 0)) return;
     var n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
-    var word = ["", "weak", "fair", "good", "excellent"][n];
-    var bars = $("wifiBars");
-    bars.className = "bars" + (n <= 2 ? " weak" : "");
-    for (var i = 0; i < 4; i++) bars.children[i].className = i < n ? "lit" : "";
-    $("wifiText").textContent = "Wi-Fi " + word;
+    $("wifiText").textContent = "Wi-Fi " + ["", "weak", "fair", "good", "excellent"][n];
+    $("wifiPill").classList.toggle("warn", n <= 2);
     $("wifiPill").title = rssi + " dBm at the last check-in";
   }
 
   // ---- live frames --------------------------------------------------------
-  function showOverlay(title, body) {
-    $("overlay").classList.remove("hidden");
-    $("ovTitle").textContent = title;
-    $("ovBody").innerHTML = body;
-    $("liveBadge").classList.remove("show");
+  var watching = false, live = false, frameUrl = null, frameTimer = null, rewakeTimer = null;
+  function setLive(on) {
+    live = on;
+    $("liveTag").hidden = !on;
+    $("snapBtn").disabled = !on || snapping;
+    $("snapBtn").title = on ? "" : "Start watching first";
   }
-  function showFrame(blob, ageMs) {
-    var url = URL.createObjectURL(blob);
-    var img = $("frame");
-    img.hidden = false;
-    img.src = url;
-    if (frameUrl) URL.revokeObjectURL(frameUrl);
-    frameUrl = url;
-    $("overlay").classList.add("hidden");
-    $("liveBadge").classList.toggle("show", ageMs == null || ageMs < 8000);
+  function showOverlay(head, body) {
+    $("overlay").hidden = false; $("ovTitle").textContent = head; $("ovBody").textContent = body;
+    $("staleTag").hidden = true; setLive(false);
   }
   function pollFrame() {
-    api("/v1/live/frame?device=" + encodeURIComponent(DEVICE)).then(function (r) {
-      if (r.status === 204) {
-        if (watching) showOverlay("Waking the camera…", "Waiting for the first frame.");
-        return null;
-      }
-      if (!r.ok) return null;
+    api("/v1/live/frame?device=" + DEV).then(function (r) {
+      if (r.status !== 200) return;
       var age = Number(r.headers.get("x-frame-age-ms"));
-      return r.blob().then(function (b) { showFrame(b, isNaN(age) ? null : age); });
+      if (age >= FRESH_MS && watching) { // from before this wake, or the camera went quiet
+        if (live) showOverlay("Waiting for the camera…", "No new picture for a few seconds.");
+        return;
+      }
+      return r.blob().then(function (b) {
+        var url = URL.createObjectURL(b), img = $("frame");
+        img.onload = function () { $("frameInfo").textContent = img.naturalWidth + "×" + img.naturalHeight; };
+        img.hidden = false; img.src = url;
+        if (frameUrl) URL.revokeObjectURL(frameUrl);
+        frameUrl = url;
+        $("overlay").hidden = true;
+        setLive(watching);
+        $("staleTag").hidden = watching;
+        var at = new Date(Date.now() - age), today = at.toDateString() === new Date().toDateString();
+        $("staleTag").textContent = "last picture · " + (today ? "" : at.toLocaleDateString([], { month: "short", day: "numeric" }) + ", ") +
+          at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      });
     }).catch(function () {});
   }
-
-  // ---- wake / watch -------------------------------------------------------
   function sendWake() {
-    return api("/v1/devices/" + encodeURIComponent(DEVICE) + "/wake", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ reason: "watch", ttlS: WAKE_TTL })
-    }).catch(function () {});
+    return send("POST", "/v1/devices/" + DEV + "/wake", { reason: "watch", ttlS: WAKE_TTL });
   }
-  function startWatching() {
-    watching = true;
-    $("watchBtn").textContent = "Stop";
-    $("watchBtn").classList.remove("primary");
-    $("watchHint").textContent = "Watching · the camera stays awake";
-    showOverlay("Waking the camera…", "Sending a wake request.");
-    sendWake();
+  function setWatching(on) {
+    watching = on;
+    $("watchLabel").textContent = on ? "Stop" : "Watch";
+    $("watchIcon").setAttribute("href", on ? "#i-stop" : "#i-play");
+    $("watchHint").textContent = on ? "Watching · the camera stays awake" : "~1 frame/sec while watching · keeps the camera awake";
+    clearInterval(frameTimer); clearInterval(rewakeTimer);
+    if (!on) return showOverlay("Paused", "Press Watch to wake the camera again.");
+    showOverlay("Waking the camera…", "The first picture takes a few seconds.");
+    sendWake().catch(function () { if (watching) showOverlay("Could not reach the camera", "Still trying. Check your connection."); });
     pollFrame();
     frameTimer = setInterval(pollFrame, FRAME_MS);
-    rewakeTimer = setInterval(sendWake, REWAKE_MS);
+    rewakeTimer = setInterval(function () { sendWake().catch(function () {}); }, REWAKE_MS);
   }
-  function stopWatching() {
-    watching = false;
-    $("watchBtn").textContent = "Watch";
-    $("watchBtn").classList.add("primary");
-    $("watchHint").textContent = "~1 frame/sec while watching · keeps the camera awake";
-    clearInterval(frameTimer); clearInterval(rewakeTimer);
-    $("liveBadge").classList.remove("show");
-    showOverlay("Paused", "Tap <strong>Watch</strong> to wake the camera again. It will sleep shortly.");
-  }
-  $("watchBtn").addEventListener("click", function () { watching ? stopWatching() : startWatching(); });
+  $("watchBtn").addEventListener("click", function () { setWatching(!watching); });
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden && watching) stopWatching(); // don't hold the camera awake in a hidden tab
+    if (document.hidden && watching) setWatching(false); // don't hold the camera awake in a hidden tab
   });
 
-  // ---- recent visits ------------------------------------------------------
-  function loadRecent() {
-    api("/v1/events?device=" + encodeURIComponent(DEVICE) + "&limit=12").then(function (r) {
-      return r.ok ? r.json() : null;
-    }).then(function (d) {
-      var strip = $("strip");
-      if (!d || !d.items || !d.items.length) { strip.innerHTML = '<span class="empty">No visits yet.</span>'; return; }
-      strip.innerHTML = "";
-      d.items.forEach(function (v) {
-        var a = document.createElement("button");
-        a.className = "card";
-        var media = v.media || {};
-        var sp = (v.id && v.id.species && v.id.species[0]) ? v.id.species[0].commonName : null;
-        var when = new Date(v.startedAt);
-        var cap = sp || (v.id && v.id.status === "no_bird" ? "No bird" : "Unidentified");
-        var at = when.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-        a.innerHTML = '<span class="pic"><img class="thumb" loading="lazy" alt="" src="' +
-          (media.thumbUrl || media.stillUrl || "") + '">' + (media.clipUrl ? '<span class="play">Video</span>' : "") +
-          '</span><div class="cap">' + escapeHtml(cap) + '<br><small>' + at + '</small></div>';
-        a.addEventListener("click", function () { openVisit(cap, at, media); });
-        strip.appendChild(a);
-      });
-    }).catch(function () { $("strip").innerHTML = '<span class="empty">Could not load visits.</span>'; });
+  var snapping = false;
+  $("snapBtn").addEventListener("click", function () {
+    snapping = true; $("snapBtn").disabled = true;
+    send("POST", "/v1/devices/" + DEV + "/snap").then(function () {
+      toast("Photo saved to the gallery"); refresh();
+    }).catch(function (e) {
+      toast(e.message === "no_live_frame" ? "No live picture to save right now" : "The photo could not be saved");
+    }).then(function () { snapping = false; $("snapBtn").disabled = !live; });
+  });
+
+  // ---- live view: today and recent visits ----------------------------------
+  var shareDays = 0; // 0: sharing is off
+  var totals = { total: 0, clips: 0, photos: 0, species: [] };
+  function loadSummary() {
+    var midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+    return getJson("/v1/summary?device=" + DEV + "&since=" + encodeURIComponent(midnight.toISOString())).then(function (d) {
+      $("nVisits").textContent = d.today.visits; $("nSpecies").textContent = d.today.species; $("nKept").textContent = d.today.kept;
+      $("todayLine").textContent = plural(d.today.visits, "visit") + " · " + d.today.species + " species";
+      $("todayDate").textContent = midnight.toLocaleDateString([], { month: "short", day: "numeric" }).toUpperCase();
+      $("galleryNote").textContent = plural(d.gallery.total, "item") + " in the gallery";
+      $("retention").textContent = "Deleted after " + d.retentionDays + " days unless marked Keep.";
+      totals = d.gallery;
+      if (shareDays !== d.shareDays) { shareDays = d.shareDays; items.forEach(function (v) { if (v.redraw) v.redraw(); }); }
+      drawFilters();
+    }).catch(function () {});
   }
+
+  var recent = [], stripMode = "all";
+  function loadRecent() {
+    getJson("/v1/events?device=" + DEV + "&limit=12").then(function (d) { recent = d.items; drawRecent(); })
+      .catch(function () { $("strip").replaceChildren(el("span", "empty", "Could not load visits.")); });
+    getJson("/v1/events?device=" + DEV + "&birds=1&limit=30").then(function (d) {
+      var today = new Date().toDateString(), seen = {};
+      var best = d.items.filter(function (v) {
+        var id = v.id.status === "identified" && v.id.species[0].speciesId;
+        if (!id || seen[id] || new Date(v.startedAt).toDateString() !== today) return false;
+        return (seen[id] = true);
+      }).slice(0, 3);
+      $("sights").replaceChildren.apply($("sights"), best.length ? best.map(function (v) {
+        var b = el("button", "sight", thumb(v), el("span", "", el("span", "name", title(v)), el("br"),
+          el("span", "mono", time(v) + " · " + (v.media.clipUrl ? length(v) + " clip" : "Photo"))));
+        b.onclick = function () { openVisit(v); };
+        return b;
+      }) : [el("p", "empty", "No birds identified yet today.")]);
+    }).catch(function () {});
+  }
+  function drawRecent() {
+    var birds = recent.filter(isBird).length;
+    chips($("stripFilter"), [["all", "All (" + recent.length + ")"], ["birds", "Birds only (" + birds + ")"], ["empty", "No bird (" + (recent.length - birds) + ")"]],
+      stripMode, function (m) { stripMode = m; drawRecent(); });
+    var list = recent.filter(function (v) { return stripMode === "all" || isBird(v) === (stripMode === "birds"); });
+    $("strip").replaceChildren.apply($("strip"), list.length ? list.map(function (v) {
+      var tag = v.media.clipUrl ? el("span", "tag br mono", icon("play"), length(v)) : el("span", "tag br mono", icon("photo"), "Photo");
+      tag.style.color = "var(--on-stage)";
+      var c = el("button", "card", el("span", "pic", thumb(v), tag),
+        el("span", "txt", el("span", "name" + (isBird(v) ? "" : " none"), title(v)), el("span", "mono", day(v) + ", " + time(v))));
+      c.onclick = function () { openVisit(v); };
+      return c;
+    }) : [el("span", "empty", recent.length ? "Nothing here among the latest visits." : "No visits yet.")]);
+  }
+
+  // A row of buttons of which one is on. Redrawing keeps the keyboard focus.
+  function chips(box, items, on, pick, cls) {
+    var focused = box.contains(document.activeElement) && document.activeElement.dataset.k;
+    box.replaceChildren.apply(box, items.map(function (it) {
+      var b = el("button", cls == null ? "chip label" : cls, it[2] ? icon(it[2]) : null, it[1]);
+      b.dataset.k = it[0]; b.setAttribute("aria-pressed", String(it[0] === on));
+      b.onclick = function () { pick(it[0]); };
+      return b;
+    }));
+    if (focused) for (var i = 0; i < box.children.length; i++) if (box.children[i].dataset.k === focused) box.children[i].focus();
+  }
+
+  // ---- gallery ------------------------------------------------------------
+  var want = { media: "all", species: "all", kept: false, birds: false };
+  var items = [], cursor = null, request = 0;
+  function drawFilters() {
+    chips($("mediaTabs"), [["all", "All (" + totals.total + ")"], ["clip", "Clips (" + totals.clips + ")", "clip"], ["photo", "Photos (" + totals.photos + ")", "photo"]],
+      want.media, function (m) { want.media = m; filter(); }, "");
+    var species = [["all", "All species"]].concat(totals.species.map(function (s) { return [s.speciesId, s.commonName || s.speciesId]; }));
+    if (want.species !== "all" && !totals.species.some(function (s) { return s.speciesId === want.species; })) species.push([want.species, want.species]);
+    chips($("speciesChips"), species, want.species, function (s) { want.species = s; filter(); });
+    $("keptBtn").setAttribute("aria-pressed", String(want.kept));
+    $("birdsBtn").setAttribute("aria-pressed", String(want.birds));
+    // The phone has one row, one choice at a time.
+    var one = want.kept ? "kept" : want.birds ? "birds" : want.media;
+    chips($("phoneChips"), [["all", "All"], ["kept", "Kept"], ["clip", "Clips"], ["photo", "Photos"], ["birds", "Birds only"]], one, function (k) {
+      want = { media: k === "clip" || k === "photo" ? k : "all", species: "all", kept: k === "kept", birds: k === "birds" };
+      filter();
+    });
+  }
+  $("keptBtn").onclick = function () { want.kept = !want.kept; filter(); };
+  $("birdsBtn").onclick = function () { want.birds = !want.birds; filter(); };
+  function filter() { drawFilters(); loadGallery(false); }
+
+  function loadGallery(more) {
+    var mine = ++request; // a newer request makes this one's answer worthless
+    var q = "/v1/events?device=" + DEV + "&limit=24";
+    if (want.media !== "all") q += "&media=" + want.media;
+    if (want.species !== "all") q += "&species=" + encodeURIComponent(want.species);
+    if (want.kept) q += "&kept=1";
+    if (want.birds) q += "&birds=1";
+    if (more && cursor) q += "&cursor=" + encodeURIComponent(cursor);
+    $("moreBtn").disabled = true;
+    return getJson(q).then(function (d) {
+      if (mine !== request) return;
+      if (!more) { items = []; $("grid").replaceChildren(); }
+      cursor = d.nextCursor;
+      d.items.forEach(function (v) { items.push(v); $("grid").append(galleryCard(v)); });
+      gridNote();
+    }).catch(function () {
+      if (mine !== request) return;
+      if (!more) { items = []; cursor = null; $("grid").replaceChildren(); }
+      $("gridNote").textContent = "Could not load the gallery.";
+      $("moreBtn").hidden = !cursor; $("moreBtn").disabled = false;
+    });
+  }
+  function gridNote() {
+    $("gridNote").textContent = items.length ? (cursor ? "" : plural(items.length, "item")) :
+      totals.total ? "Nothing matches these filters." : "No photos or clips yet.";
+    $("moreBtn").hidden = !cursor; $("moreBtn").disabled = false;
+  }
+  $("moreBtn").onclick = function () { loadGallery(true); };
+
+  function galleryCard(v) {
+    var clip = !!v.media.clipUrl, name = title(v);
+    var pic = el("button", "pic", thumb(v), el("span", "tag tl label", clip ? "Clip" : "Photo"));
+    pic.setAttribute("aria-label", (clip ? "Play " : "View ") + name + ", " + day(v) + " " + time(v));
+    if (clip) { var t = el("span", "tag br mono", icon("play"), length(v)); t.style.color = "var(--on-stage)"; pic.append(t); }
+    pic.onclick = function () { openVisit(v); };
+
+    var share = el("button", "chip label", icon("share")), shareText = el("span");
+    share.append(shareText); share.onclick = function () { openShare(v); };
+    v.redraw = function () {
+      share.hidden = !shareDays; share.setAttribute("aria-pressed", String(!!v.share)); shareText.textContent = v.share ? "Shared" : "Share";
+      drawKeep();
+    };
+
+    var state = el("span", "state mono"), keep = el("button", "chip label", icon("keep")), keepText = el("span");
+    keep.append(keepText);
+    function drawKeep() {
+      keep.setAttribute("aria-pressed", String(v.keep)); keepText.textContent = v.keep ? "Kept" : "Keep";
+      state.className = "state mono" + (v.keep ? " kept" : "");
+      var days = Math.ceil((Date.parse(v.purgeAt) - Date.now()) / DAY);
+      state.textContent = v.keep ? "Kept" : days > 0 ? "Deletes in " + days + "d" : "Deletes today";
+    }
+    v.redraw();
+    keep.onclick = function () {
+      keep.disabled = true;
+      send("PUT", "/v1/events/" + encodeURIComponent(v.eventId) + "/keep", { keep: !v.keep }).then(function (n) {
+        v.keep = n.keep; v.purgeAt = n.purgeAt; drawKeep(); loadSummary();
+        if (want.kept && !v.keep) remove();
+      }).catch(function () { toast("Could not change that. Try again."); }).then(function () { keep.disabled = false; });
+    };
+
+    // Deleting is for good, so it takes a second press.
+    var delText = el("span", "", "Delete"), del = el("button", "del label", icon("trash"), delText), timer;
+    function calm() { clearTimeout(timer); del.classList.remove("sure"); delText.textContent = "Delete"; }
+    del.setAttribute("aria-label", "Delete " + name + ", " + day(v) + " " + time(v));
+    del.onblur = calm;
+    del.onclick = function () {
+      if (!del.classList.contains("sure")) {
+        del.classList.add("sure"); delText.textContent = "Delete for good?";
+        del.setAttribute("aria-label", "Press again to delete for good");
+        timer = setTimeout(calm, 5000);
+        return;
+      }
+      calm(); del.disabled = true;
+      send("DELETE", "/v1/events/" + encodeURIComponent(v.eventId)).then(function () {
+        remove(); toast("Deleted"); refresh(true);
+      }).catch(function (e) {
+        if (e.message === "unknown_event") { remove(); return; } // somebody else was faster
+        del.disabled = false; toast("Could not delete it. Try again.");
+      });
+    };
+    function remove() { card.remove(); items = items.filter(function (x) { return x !== v; }); gridNote(); }
+
+    var card = el("article", "card", pic, el("div", "txt",
+      el("div", "row between", el("div", "", el("h2", isBird(v) ? "" : "none", name), el("div", "mono", day(v) + " · " + time(v))), state),
+      el("div", "acts", el("div", "row", keep, share), del)));
+    return card;
+  }
+
   // ---- visit viewer: the clip if there is one, else the photo -------------
-  function openVisit(title, at, media) {
+  function openVisit(v) {
+    var media = v.media, name = title(v), at = day(v) + " · " + time(v);
     var showing = media.clipUrl ? "clip" : "photo";
     function render() {
-      var el;
+      var m;
       if (showing === "clip") {
-        el = document.createElement("video");
-        el.controls = true; el.playsInline = true;
-        if (media.stillUrl) el.poster = media.stillUrl;
-        el.onerror = function () { if (el.isConnected) $("vWhen").textContent = at + " · the video could not be played"; };
-        el.src = media.clipUrl;
-        el.play().catch(function (e) { // the browser may refuse to start with sound
-          if (e.name === "NotAllowedError") { el.muted = true; el.play().catch(function () {}); }
+        m = el("video"); m.controls = true; m.playsInline = true;
+        if (media.stillUrl) m.poster = media.stillUrl;
+        m.onerror = function () { if (m.isConnected) $("vWhen").textContent = at + " · the video could not be played"; };
+        m.src = media.clipUrl;
+        m.play().catch(function (e) { // the browser may refuse to start with sound
+          if (e.name === "NotAllowedError") { m.muted = true; m.play().catch(function () {}); }
         });
       } else {
-        el = document.createElement("img");
-        el.alt = title + ", " + at;
-        el.src = media.stillUrl || media.thumbUrl || "";
+        m = el("img"); m.alt = name + ", " + at; m.src = media.stillUrl || media.thumbUrl || "";
       }
-      $("vMedia").replaceChildren(el);
+      $("vMedia").replaceChildren(m);
       $("vWhen").textContent = at;
       $("vSwap").hidden = !(media.clipUrl && media.stillUrl);
-      $("vSwap").textContent = showing === "clip" ? "Show photo" : "Show video";
+      $("vSwap").textContent = showing === "clip" ? "Show photo" : "Show clip";
     }
-    $("vTitle").textContent = title;
+    $("vTitle").textContent = name;
+    $("vShare").hidden = !shareDays; $("vShare").onclick = function () { openShare(v); };
     $("vSwap").onclick = function () { showing = showing === "clip" ? "photo" : "clip"; render(); };
     render();
     $("viewer").showModal();
   }
-  $("vClose").addEventListener("click", function () { $("viewer").close(); });
+  $("vClose").onclick = function () { $("viewer").close(); };
   $("viewer").addEventListener("click", function (e) { if (e.target === this) this.close(); }); // the backdrop
   $("viewer").addEventListener("close", function () { $("vMedia").replaceChildren(); }); // stops the download
 
-  function escapeHtml(s) { var d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+  // ---- share one visit: a public link, no sign-in ---------------------------
+  var sharing = null;
+  function drawShare(error) {
+    var v = sharing, s = v.share, what = v.media.clipUrl ? "clip" : "photo";
+    $("sTitle").textContent = s ? "This " + what + " is shared" : "Share this " + what + "?";
+    $("sText").textContent = error || (s
+      ? "Anyone with the link can open it until " + new Date(s.until).toLocaleDateString([], { month: "long", day: "numeric" }) + "."
+      : "Anyone with the link can see it" + (what === "clip" ? " and hear its sound" : "") + ", without signing in, for " + shareDays + " days. They can’t see anything else.");
+    $("sUrl").hidden = $("sCopy").hidden = $("sStop").hidden = !s;
+    $("sSend").hidden = !s || !navigator.share; $("sMake").hidden = !!s;
+    $("sUrl").value = s ? s.url : "";
+    if (v.redraw) v.redraw();
+  }
+  function openShare(v) { sharing = v; drawShare(); $("shareDlg").showModal(); }
+  function changeShare(button, method, done) {
+    var v = sharing;
+    button.disabled = true;
+    send(method, "/v1/events/" + encodeURIComponent(v.eventId) + "/share", { tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
+      .then(function (r) {
+        // The same visit can be on both views.
+        items.concat(recent, [v]).forEach(function (x) { if (x.eventId === v.eventId) { x.share = r.share; x.purgeAt = r.purgeAt; if (x.redraw) x.redraw(); } });
+        if (sharing === v) drawShare();
+        if (done) toast(done);
+      }).catch(function () { if (sharing === v) drawShare("That did not work. Try again."); })
+      .then(function () { button.disabled = false; });
+  }
+  $("sMake").onclick = function () { changeShare(this, "PUT"); };
+  $("sStop").onclick = function () { changeShare(this, "DELETE", "The link no longer works"); };
+  $("sSend").onclick = function () { navigator.share({ title: title(sharing), url: sharing.share.url }).catch(function () {}); };
+  $("sCopy").onclick = function () {
+    navigator.clipboard.writeText(sharing.share.url).then(function () { $("sCopy").textContent = "Copied"; setTimeout(function () { $("sCopy").textContent = "Copy link"; }, 2000); },
+      function () { $("sUrl").select(); });
+  };
+  $("sUrl").onfocus = function () { this.select(); };
+  $("sClose").onclick = function () { $("shareDlg").close(); };
+  $("shareDlg").addEventListener("click", function (e) { if (e.target === this) this.close(); });
 
-  // ---- boot ---------------------------------------------------------------
+  // ---- share the app: only people allowed in by Access can open the link ---
+  $("shareBtn").onclick = function () {
+    var url = location.origin + "/";
+    if (navigator.share) { navigator.share({ title: "PerchCam", url: url }).catch(function () {}); return; }
+    navigator.clipboard.writeText(url).then(function () { toast("Link copied. Only invited people can open it."); },
+      function () { toast("Could not copy the link"); });
+  };
+
+  // ---- views and boot -----------------------------------------------------
+  function refresh(keepGrid) { loadSummary(); loadRecent(); if (!keepGrid && !$("viewGallery").hidden) loadGallery(false); }
+  function route() {
+    var gallery = location.hash === "#gallery";
+    if (gallery && watching) setWatching(false); // the picture is out of sight, so let the camera sleep
+    $("viewGallery").hidden = !gallery; $("viewLive").hidden = gallery;
+    (gallery ? $("navGallery") : $("navLive")).setAttribute("aria-current", "page");
+    (gallery ? $("navLive") : $("navGallery")).removeAttribute("aria-current");
+    document.title = (gallery ? "Photos & Clips" : "Feeder Live") + " · PerchCam";
+    scrollTo(0, 0);
+    refresh();
+  }
+  $("deviceName").textContent = DEVICE;
   function tickClock() { $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
-  tickClock(); setInterval(tickClock, 30000);
-  loadStatus(); statusTimer = setInterval(loadStatus, STATUS_MS);
-  pollFrame(); // show the last frame if one is still fresh
-  loadRecent();
+  tickClock(); setInterval(tickClock, 10000);
+  loadStatus(); setInterval(function () { if (!document.hidden) loadStatus(); }, STATUS_MS);
+  addEventListener("hashchange", route);
+  drawFilters(); route();
+  pollFrame(); // show the last picture, marked with its age
 })();
 </script>
 </body>

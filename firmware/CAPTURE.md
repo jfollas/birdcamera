@@ -105,5 +105,5 @@ From the vendor binaries, the old serial log and a live copy of the buffer's ind
     and adds more up to its first real frame ("Fill AAC mute data").
   - The gain stays at the default 16 of 31. A new gain takes effect after a random 0 to 1 s or more.
     Each clip is high-passed at 100 Hz and raised up to 320 times instead.
-  - Checked in Chrome: plays, and music in the room came through as clear notes. Safari not tried.
+  - Checked in Chrome: plays, and music in the room came through as clear notes. It also plays with sound on an iPad.
 - `agent/cmd/clipdump` writes any part of the buffer to stdout, for checks by hand.
