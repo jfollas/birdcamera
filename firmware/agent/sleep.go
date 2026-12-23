@@ -133,10 +133,10 @@ func (z *Sleeper) Capture(f func() error) error {
 
 // WantsWakePhoto reports whether motion woke the camera and that visit still needs its photo.
 func (z *Sleeper) WantsWakePhoto() bool {
-	if !z.cfg.Sleep || !z.cfg.PIR || !z.fresh || z.reason != wakeMotion {
+	if !z.cfg.Sleep || !z.cfg.Settings().Motion || !z.fresh || z.reason != wakeMotion {
 		return false
 	}
-	if ago, ok := z.sincePhoto(time.Now()); ok && ago < time.Duration(z.cfg.PIRCooldownS)*time.Second {
+	if ago, ok := z.sincePhoto(time.Now()); ok && ago < time.Duration(z.cfg.Settings().GapS)*time.Second {
 		log.Printf("motion %s after the last photo; skipped (pir_cooldown_s)", ago.Round(time.Second))
 		return false
 	}
@@ -225,8 +225,8 @@ func remoteShell(table string) bool {
 }
 
 func (z *Sleeper) sleep(up time.Duration) {
-	if z.cfg.PIR {
-		if err := mcu.EnsurePIR(z.cfg.PIRSensitivity); err != nil {
+	if z.cfg.Settings().Motion {
+		if err := mcu.EnsurePIR(z.cfg.pirNumber()); err != nil {
 			log.Printf("sleep: motion sensor: %v", err) // the timer still wakes the camera
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"time"
@@ -107,21 +108,33 @@ func (cl *Client) Complete(eventID string) error {
 	return nil
 }
 
-func (cl *Client) Heartbeat(t *Telemetry) error {
-	body, _ := json.Marshal(t)
+// Heartbeat reports the camera's state and settings. It returns the settings chosen in the web app, or nil
+// if there are none.
+func (cl *Client) Heartbeat(t *Telemetry, in Settings) (*Settings, error) {
+	body, _ := json.Marshal(struct {
+		*Telemetry
+		Settings Settings `json:"settings"`
+	}{t, in})
 	req, _ := http.NewRequest("POST", cl.base+"/v1/heartbeat", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	cl.auth(req)
 	resp, err := cl.hc.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("heartbeat %d", resp.StatusCode)
+		return nil, fmt.Errorf("heartbeat %d", resp.StatusCode)
 	}
-	return nil
+	var out struct {
+		Settings *Settings `json:"settings"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		log.Printf("heartbeat: settings: %v", err) // the camera did check in
+		return nil, nil
+	}
+	return out.Settings, nil
 }
 
 func (cl *Client) GetConfig() (*RemoteConfig, error) {

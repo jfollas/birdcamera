@@ -176,6 +176,19 @@ export const APP_HTML = `<!DOCTYPE html>
   .del.sure { background: var(--error); color: #fff; }
   .foot { text-align: center; margin-top: 24px; }
 
+  /* settings */
+  .setstate { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; padding: 6px 14px; border-radius: 999px; background: var(--container); color: var(--ink-2); }
+  .setstate.ok { background: var(--success-container); color: var(--on-success-container); }
+  .setstate.wait { background: #fdecd2; color: #6b3203; }
+  .settings { max-width: 860px; }
+  .settings section { margin-top: 24px; padding: 8px 24px; background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; }
+  .settings h2 { font: 600 22px/28px var(--serif); padding: 14px 0 8px; }
+  .set { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 16px 0; border-top: 1px solid var(--line); }
+  .set > :first-child { flex: 1; min-width: 0; } .set > :last-child { flex: none; }
+  .set h3 { font: 700 15px/20px var(--sans); } .set p { margin-top: 2px; color: var(--ink-2); max-width: 46ch; }
+  .set .seg > * { padding: 4px 14px; letter-spacing: .2px; text-transform: none; white-space: nowrap; }
+  .set input { width: 200px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--outline); border-radius: 10px; background: var(--low); color: var(--ink); font: 400 16px/20px var(--sans); }
+
   dialog { width: min(960px, calc(100vw - 24px)); max-width: none; padding: 16px; border: 1px solid var(--primary-container); border-radius: 16px; background: var(--stage); color: var(--on-stage); }
   dialog[open] { animation: enter 240ms cubic-bezier(.2,0,0,1); }
   dialog::backdrop { background: rgba(10,20,16,.75); }
@@ -205,7 +218,9 @@ export const APP_HTML = `<!DOCTYPE html>
     .brand { gap: 8px; } .brand strong { font-size: 18px; line-height: 24px; }
     .emblem { width: 36px; height: 36px; }
     .overlay { padding: 10px; gap: 2px; } .overlay .mascot { width: 96px; margin: 0; }
-    nav.seg > * { min-height: 36px; padding: 4px 14px; font-size: 12px; }
+    nav.seg { gap: 0; } nav.seg > * { min-height: 36px; padding: 4px 9px; font-size: 11px; letter-spacing: .3px; }
+    .settings section { padding: 4px 16px; } .set { flex-direction: column; align-items: stretch; gap: 12px; }
+    .set .seg { display: flex; flex-wrap: wrap; border-radius: 22px; } .set .seg > * { flex: 1; justify-content: center; padding: 4px 4px; } .set input { flex: 1; width: auto; min-width: 0; }
     .pill { padding: 4px 10px; min-height: 28px; }
     main.wrap { padding-top: 16px; }
     .display { font-size: 28px; line-height: 34px; letter-spacing: -.25px; }
@@ -218,6 +233,7 @@ export const APP_HTML = `<!DOCTYPE html>
     .scroll { flex-wrap: nowrap; overflow-x: auto; margin: 16px -16px 0; padding: 2px 16px 6px; scrollbar-width: none; }
     .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 16px; }
   }
+  @media (max-width: 350px) { .emblem { display: none; } .bar { gap: 4px; } nav.seg > * { padding: 4px 7px; } }
   @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -251,6 +267,7 @@ export const APP_HTML = `<!DOCTYPE html>
     <nav class="seg" aria-label="Views">
       <a href="#live" id="navLive">Live</a>
       <a href="#gallery" id="navGallery">Gallery</a>
+      <a href="#settings" id="navSettings">Settings</a>
     </nav>
     <div class="util desk"><div class="util">
       <span class="mono" id="clock"></span>
@@ -336,6 +353,25 @@ export const APP_HTML = `<!DOCTYPE html>
   <div class="phone row scroll" id="phoneChips" role="group" aria-label="Filter"></div>
   <div class="grid" id="grid"></div>
   <div class="foot"><p class="empty" id="gridNote" role="status"></p><button class="btn" id="moreBtn" hidden>Load more</button></div>
+</main>
+
+<main class="wrap" id="viewSettings" hidden>
+  <h1 class="display">Settings</h1>
+  <p class="setstate" id="setState" role="status">Loading…</p>
+  <div class="settings" id="setBox" hidden>
+    <section aria-labelledby="h1s"><h2 id="h1s">Visits</h2>
+      <div class="set"><div><h3 id="lMotion">Motion photos</h3><p>Photograph whatever moves at the feeder. When off, motion still wakes the camera for a moment, so this saves only a little battery.</p></div><div class="seg" data-set="motion" role="group" aria-labelledby="lMotion"></div></div>
+      <!-- Hidden: it made no difference when measured (agent/settings.go, pirLevels). -->
+      <div class="set" hidden><div><h3 id="lSens">Motion sensitivity</h3><p>Lower it if wind or shadows set the camera off. Raise it if it misses small birds.</p></div><div class="seg" data-set="sensitivity" role="group" aria-labelledby="lSens"></div></div>
+      <div class="set"><div><h3 id="lGap">Time between visits</h3><p>The shortest wait before the next photo. Longer saves battery when one bird stays a while.</p></div><div class="seg" data-set="gapS" role="group" aria-labelledby="lGap"></div></div>
+      <div class="set"><div><h3 id="lClip">Clip length</h3><p>Video saved with each photo. Shorter saves battery.</p></div><div class="seg" data-set="clipS" role="group" aria-labelledby="lClip"></div></div>
+      <div class="set"><div><h3 id="lSound">Sound</h3><p>Use the microphone in clips and live view. Turn it off if people talk nearby.</p></div><div class="seg" data-set="sound" role="group" aria-labelledby="lSound"></div></div>
+    </section>
+    <section aria-labelledby="h2s"><h2 id="h2s">Naming birds</h2>
+      <form class="set" id="regionForm"><div><label for="region"><h3>Region</h3></label><p>Rules out birds that don’t live near you. A state or province is enough. It is sent to Anthropic with each photo that needs a name.</p></div>
+        <div class="row"><input id="region" maxlength="60" autocomplete="off" placeholder="State or province" /><button class="btn go" id="regionBtn">Save</button></div></form>
+    </section>
+  </div>
 </main>
 
 <dialog id="viewer" aria-labelledby="vTitle">
@@ -980,17 +1016,69 @@ export const APP_HTML = `<!DOCTYPE html>
       function () { toast("Could not copy the link"); });
   };
 
+  // ---- settings: each press is saved at once --------------------------------
+  var set = null, setBusy = false, setTimer;
+  function secs(n) { return n < 60 ? n + " s" : n % 60 ? (n / 60).toFixed(1) + " min" : n / 60 + " min"; }
+  var CHOICES = {
+    motion: [[true, "On"], [false, "Off"]],
+    sensitivity: [["low", "Low"], ["medium", "Medium"], ["high", "High"]],
+    gapS: [15, 30, 60, 120, 300, 600].map(function (n) { return [n, secs(n)]; }),
+    clipS: [[0, "None"]].concat([5, 8, 15, 20].map(function (n) { return [n, secs(n)]; })),
+    sound: [[true, "On"], [false, "Off"]]
+  };
+  function drawSettings(d) {
+    set = d;
+    document.querySelectorAll("[data-set]").forEach(function (box) {
+      var k = box.dataset.set, now = d.camera[k], list = CHOICES[k].slice();
+      if (typeof now === "number" && !list.some(function (c) { return c[0] === now; })) { // set some other way
+        list.push([now, secs(now)]); list.sort(function (a, b) { return a[0] - b[0]; });
+      }
+      chips(box, list.map(function (c) { return [String(c[0]), c[1]]; }), String(now), function (v) {
+        var pick = list.filter(function (c) { return String(c[0]) === v; })[0][0], change = {};
+        if (pick === set.camera[k]) return;
+        change[k] = pick; saveSettings(change);
+      }, "");
+    });
+    if (document.activeElement !== $("region")) $("region").value = d.region;
+    $("setBox").hidden = false;
+    var s = $("setState");
+    s.className = "setstate " + (d.waiting ? "wait" : d.reportedAt ? "ok" : "");
+    s.textContent = d.waiting ? "Saved. The camera will use this when it next wakes, usually within an hour."
+      : d.reportedAt ? "The camera is using these settings." : "The camera has not reported its settings yet.";
+  }
+  function loadSettings() {
+    clearTimeout(setTimer);
+    if ($("viewSettings").hidden) return;
+    var next = function () { clearTimeout(setTimer); setTimer = setTimeout(loadSettings, 5000); };
+    if (setBusy || document.hidden) return next();
+    getJson("/v1/devices/" + DEV + "/settings").then(function (d) { if (!setBusy) drawSettings(d); })
+      .catch(function () { if (!set) $("setState").textContent = "Could not load the settings."; }).then(next);
+  }
+  function saveSettings(change, done) {
+    if (setBusy) return;
+    setBusy = true; // one at a time, so that a late answer cannot undo a newer press
+    return send("PUT", "/v1/devices/" + DEV + "/settings", change).then(function (d) { drawSettings(d); if (done) toast(done); })
+      .catch(function () { toast("That could not be saved. Try again."); })
+      .then(function () { setBusy = false; });
+  }
+  $("regionForm").onsubmit = function (e) { e.preventDefault(); $("region").blur(); saveSettings({ region: $("region").value }, "Region saved"); };
+  $("region").oninput = function () {
+    var ok = /^[\\p{L}\\p{M} .,'’()-]*$/u.test(this.value);
+    this.setCustomValidity(ok ? "" : "Letters only, for example a state");
+  };
+
   // ---- views and boot -----------------------------------------------------
   function refresh(keepGrid) { loadSummary(); loadRecent(); if (!keepGrid && !$("viewGallery").hidden) loadGallery(false); }
   function route() {
-    var gallery = location.hash === "#gallery";
-    if (gallery && watching) setWatching(false); // the picture is out of sight, so let the camera sleep
-    $("viewGallery").hidden = !gallery; $("viewLive").hidden = gallery;
-    (gallery ? $("navGallery") : $("navLive")).setAttribute("aria-current", "page");
-    (gallery ? $("navLive") : $("navGallery")).removeAttribute("aria-current");
-    document.title = (gallery ? "Photos & Clips" : "Feeder Live") + " · PerchCam";
+    var view = location.hash === "#gallery" ? "Gallery" : location.hash === "#settings" ? "Settings" : "Live";
+    if (view !== "Live" && watching) setWatching(false); // the picture is out of sight, so let the camera sleep
+    ["Live", "Gallery", "Settings"].forEach(function (v) {
+      $("view" + v).hidden = v !== view;
+      if (v === view) $("nav" + v).setAttribute("aria-current", "page"); else $("nav" + v).removeAttribute("aria-current");
+    });
+    document.title = { Live: "Feeder Live", Gallery: "Photos & Clips", Settings: "Settings" }[view] + " · PerchCam";
     scrollTo(0, 0);
-    refresh();
+    refresh(); loadSettings();
   }
   $("deviceName").textContent = DEVICE;
   function tickClock() { $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }

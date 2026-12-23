@@ -57,6 +57,16 @@ export class DeviceHub implements DurableObject {
     const p = new URL(req.url).pathname;
     if (p === "/accept") return this.accept(req);
     if (p === "/chip") return this.acceptChip(req);
+    if (p === "/settings") {
+      for (const ws of this.live()) {
+        try {
+          ws.send('{"t":"settings"}'); // there are new ones: check in now
+        } catch {
+          // going away; it gets them at its next check-in
+        }
+      }
+      return json({ ok: true });
+    }
     if (p === "/wake") return this.wake(req);
     if (p === "/state") return this.state_();
     if (p === "/push") return this.push(req);

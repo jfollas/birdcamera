@@ -101,6 +101,10 @@ func linkOnce(cfg *Config, sleeper *Sleeper, spool *Spool, live liveWaker, logf 
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
+		if m.T == "settings" {
+			cfg.app.Kick()
+			continue
+		}
 		handleLink(m, sleeper, live, spool, logf)
 	}
 }

@@ -25,6 +25,7 @@ src/index.ts          entry: fetch router (no queue consumer — ID is inline)
 src/ingest.ts         device routes: /v1/events, /v1/upload, /v1/complete (runs ID), /v1/config, /v1/heartbeat
 src/api.ts            client routes (behind Access): events, species, stats, devices, media, live
 src/id.ts             processJob(): Workers AI gate + Haiku/local species ID (called inline from /complete)
+src/settings.ts      the Settings page: stored here, handed to the camera with its heartbeat
 src/storage.ts        R2: photo and thumbnail from the full-size frame (Media binding), deletion
 src/auth.ts           device bearer token (KV) + Access user
 ```

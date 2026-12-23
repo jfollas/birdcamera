@@ -29,13 +29,21 @@ const micPipe = "/tmp/birdcam.mic" // also in device/app.sh
 
 // startSound keeps the microphone's latest sound for clips and live view. Without it they are silent.
 func startSound(cfg *Config) {
-	if !cfg.ClipSound || cfg.ClipS == 0 || cfg.Capture == "stub" {
+	if cfg.Capture == "stub" {
 		return
 	}
-	r := mic.New(time.Duration(cfg.ClipS)*time.Second + 8*time.Second)
-	bufferedSound = r.Between
+	r := mic.New((maxClipS + 8) * time.Second)
+	bufferedSound = func(from, to time.Duration) []int16 {
+		if !cfg.Settings().Sound {
+			return nil
+		}
+		return r.Between(from, to)
+	}
 	latestSound = r.Latest
 	go func() {
+		for !cfg.Settings().Sound { // do not even listen until it is switched on
+			time.Sleep(time.Second)
+		}
 		// micrec has been recording since before the SD card was up. Without it, start now.
 		log.Printf("sound: %v; recording from now", r.RunPipe(micPipe))
 		log.Printf("no sound: %v", r.Run(uptime))

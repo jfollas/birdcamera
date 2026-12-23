@@ -118,7 +118,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `PUT`  | `/v1/upload/{key}` | (or presigned R2 URL) upload a media object |
 | `POST` | `/v1/events/{eventId}/complete` | signal all media uploaded; triggers ID pipeline |
 | `GET`  | `/v1/config` | device pulls its own config (zones, schedule, thresholds) |
-| `POST` | `/v1/heartbeat` | liveness + telemetry (battery, rssi) |
+| `POST` | `/v1/heartbeat` | liveness + telemetry (battery, rssi); carries settings both ways (§4a) |
 | `GET`  | `/v1/link` | WebSocket upgrade; the camera holds this open while awake (§6a) |
 | `GET`  | `/v1/live/push` | WebSocket upgrade; live video and sound while awake for viewers (§6a) |
 | `PUT`  | `/v1/live` | latest 640×360 JPEG, about one a second, while nobody watches the video |
@@ -148,6 +148,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `GET` | `/v1/stats?range=day|week|season` | aggregates for charts (by hour, by species) |
 | `GET` | `/v1/live` | returns the current live-view endpoint (WebRTC/HLS via Tunnel) |
 | `POST`| `/v1/events/{eventId}/label` | user correction of a species (feeds future tuning) |
+| `GET`, `PUT` | `/v1/devices/{deviceId}/settings` | the Settings page (§4a); `PUT` takes any subset |
 | `GET` | `/v1/devices` | camera list + last heartbeat/battery |
 | `POST`| `/v1/devices/{deviceId}/wake` | ask a camera to wake for a live look (§6a) |
 | `GET` | `/v1/live/watch?device=` | WebSocket upgrade: live video and sound (§6a) |
@@ -206,6 +207,23 @@ Object passes its messages on unchanged to everybody on `GET /v1/live/watch` (at
 - A new viewer first gets the newest key frame and what followed it.
 
 ---
+
+## 4a. Settings
+Chosen in the app, stored by the cloud, used and checked by the camera.
+```jsonc
+{ "rev": 4,              // the cloud counts changes; 0 = the camera still uses birdcam.txt
+  "motion": true,        // photos on motion
+  "sensitivity": "high", // low | medium | high; not shown in the app, it made no difference
+  "gapS": 30,            // 5..3600, least time between motion photos
+  "clipS": 8,            // 0..20, 0 = photo only
+  "sound": true }        // in clips and live view
+```
+- Each heartbeat reports the ones in use as `settings`. The answer has `settings` if any were chosen in the app.
+  If they differ, the camera stores them and sends a second heartbeat before it may go to sleep.
+- An awake camera is told `{"t":"settings"}` on its link (§6a) and then checks in at once.
+- The camera refuses values outside the limits, and then goes on reporting the old `rev`.
+- App: `{"camera": {…}, "region": "Ohio", "waiting": bool, "reportedAt": …}`. `region` stays in the cloud, where
+  it goes into the prompt for naming birds.
 
 ## 5. Auth
 

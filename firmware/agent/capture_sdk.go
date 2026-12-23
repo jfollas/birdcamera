@@ -37,10 +37,11 @@ func (s *SDKCapturer) Capture(dir string, preRollMs int) (*Keyframe, *Clip, erro
 	if kf != nil {
 		kf.Full = full
 	}
-	if err != nil || s.cfg.ClipS == 0 {
+	clipS := s.cfg.Settings().ClipS
+	if err != nil || clipS == 0 {
 		return kf, nil, err
 	}
-	clip, err := captureClip(dir, up, time.Duration(preRollMs)*time.Millisecond, time.Duration(s.cfg.ClipS)*time.Second)
+	clip, err := captureClip(dir, up, time.Duration(preRollMs)*time.Millisecond, time.Duration(clipS)*time.Second)
 	if err != nil {
 		log.Printf("clip: %v (keeping the photo)", err)
 	}

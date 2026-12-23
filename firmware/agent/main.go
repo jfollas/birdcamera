@@ -45,29 +45,25 @@ func main() {
 			return captureEvent(cfg, spool, cap, trig, int(preRollMs.Load()))
 		})
 	}
-	wait := cap.Wait
-	if cfg.PIR {
-		p := NewPIRTrigger(cfg)
-		if sleeper.WantsWakePhoto() {
-			// The visitor that woke the camera is there now. The encoder may still be starting.
-			err := capture("pir")
-			for t := time.Now(); err != nil && time.Since(t) < 10*time.Second; {
-				time.Sleep(300 * time.Millisecond)
-				err = capture("pir")
-			}
-			if err != nil {
-				log.Printf("wake photo: %v", err)
-			} else {
-				p.last = time.Now()
-				spool.Kick()
-			}
+	p := NewPIRTrigger(cfg)
+	if sleeper.WantsWakePhoto() {
+		// The visitor that woke the camera is there now. The encoder may still be starting.
+		err := capture("pir")
+		for t := time.Now(); err != nil && time.Since(t) < 10*time.Second; {
+			time.Sleep(300 * time.Millisecond)
+			err = capture("pir")
 		}
-		wait = p.Wait
+		if err != nil {
+			log.Printf("wake photo: %v", err)
+		} else {
+			p.last = time.Now()
+			spool.Kick()
+		}
 	}
 	go sleeper.Run()
-	log.Printf("ready; wake=%s sleep=%v pir=%v capture=%s; trigger with: touch %s", sleeper.reason, cfg.Sleep, cfg.PIR, cfg.Capture, cfg.TriggerFile)
+	log.Printf("ready; wake=%s sleep=%v pir=%v capture=%s; trigger with: touch %s", sleeper.reason, cfg.Sleep, cfg.Settings().Motion, cfg.Capture, cfg.TriggerFile)
 	for {
-		trig, err := wait()
+		trig, err := p.Wait()
 		if err != nil {
 			log.Printf("wait: %v", err)
 			time.Sleep(5 * time.Second)
@@ -160,12 +156,25 @@ func goOnline(cfg Config, spool *Spool, preRollMs *atomic.Int64, sleeper *Sleepe
 
 func heartbeatLoop(cl *Client, cfg *Config, sleeper *Sleeper) {
 	for {
-		if err := cl.Heartbeat(readTelemetry(cfg)); err != nil {
+		if err := checkIn(cl, cfg); err != nil {
 			log.Printf("heartbeat: %v", err)
 			time.Sleep(30 * time.Second)
 			continue
 		}
 		sleeper.CheckedIn()
-		time.Sleep(time.Duration(cfg.HeartbeatS) * time.Second)
+		select {
+		case <-time.After(time.Duration(cfg.HeartbeatS) * time.Second):
+		case <-cfg.app.kick:
+		}
 	}
+}
+
+// checkIn sends a heartbeat. If the answer brings new settings, it uses them and sends another, so that
+// the web app can show that they have arrived before the camera may go to sleep.
+func checkIn(cl *Client, cfg *Config) error {
+	s, err := cl.Heartbeat(readTelemetry(cfg), cfg.Settings())
+	if err == nil && s != nil && cfg.app.Take(*s) {
+		_, err = cl.Heartbeat(readTelemetry(cfg), cfg.Settings())
+	}
+	return err
 }

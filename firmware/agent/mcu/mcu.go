@@ -113,10 +113,20 @@ func SwitchPIR(on bool) error {
 	return exec.Command("dev_mcu_test", arg).Run()
 }
 
-// SetPIRSensitivity sets the threshold.
-func SetPIRSensitivity(v int) error { return Signal("set.pir.sensitivity", []byte{byte(v)}) }
+// MaxPIRSensitivity: after 200 the sensor fell silent while still reporting itself as on, until it was
+// told "on" again. (Tested 2026-12-23.)
+const MaxPIRSensitivity = 100
 
-// EnsurePIR makes sure the sensor is on at the given sensitivity, changing only what differs.
+// SetPIRSensitivity sets the sensor's number.
+func SetPIRSensitivity(v int) error {
+	if v < 1 || v > MaxPIRSensitivity {
+		return fmt.Errorf("mcu: pir sensitivity %d", v)
+	}
+	return Signal("set.pir.sensitivity", []byte{byte(v)})
+}
+
+// EnsurePIR makes sure the sensor is on at the given sensitivity. It says "on" even if the sensor
+// claims to be on, which is not to be trusted and does no harm.
 func EnsurePIR(sensitivity int) error {
 	info, err := Call("get.pir.info", nil)
 	if err != nil {
@@ -130,9 +140,6 @@ func EnsurePIR(sensitivity int) error {
 			return err
 		}
 		time.Sleep(300 * time.Millisecond)
-	}
-	if info[0] == 1 {
-		return nil
 	}
 	return SwitchPIR(true)
 }

@@ -39,3 +39,13 @@ Logs: `/tmp/birdcam-boot.log`, `/tmp/birdcam-agent.log`.
 **Never run `dev_mcu_test --set_piroff`.** After that the sensor claims to be on but reports nothing
 until the camera loses all power (USB and battery). A reboot does not fix it. The agent leaves the
 sensor on and ignores it when `pir = off`.
+
+The web app's Settings page can change motion photos, sensitivity, the cooldown, clip length and sound. The
+camera keeps what it got in `settings.json` next to the spool on the SD card. That file wins over `birdcam.txt`;
+delete it to go back.
+
+The sensitivity number runs one way on some of the vendor's models and the other way on others (`dev_app`,
+`mcuctrl_convert_pir_sensitivity_to_param`), and this model is not in its list. `agent/cmd/pirlevels` measures it.
+It found no difference between 10, 40, 70 and 100 for a person a few feet away, so the page does not show the
+sensitivity and it stays at 100. Never go above 100: after 200 the sensor fell silent
+while claiming to be on, until `dev_mcu_test --set_piron`. The agent therefore always sends "on".

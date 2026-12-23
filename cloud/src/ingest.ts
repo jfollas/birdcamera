@@ -3,6 +3,7 @@ import { Env, EventInput, SCHEMA_VERSION } from "./types";
 import { deviceAuth } from "./auth";
 import { HttpError, json, match, matchRest, nowIso } from "./util";
 import { developFull, generateThumb, makeFullKey, makeThumbKey } from "./storage";
+import { syncSettings } from "./settings";
 import { processJob } from "./id";
 
 /** Returns a Response if this request is an ingest route, else null (not ours). */
@@ -215,6 +216,7 @@ async function heartbeat(req: Request, env: Env): Promise<Response> {
     tempC?: number;
     batteryMv?: number;
     uptimeS?: number;
+    settings?: unknown;
   };
   const seen = nowIso();
   const device = env.DB.prepare(
@@ -246,5 +248,7 @@ async function heartbeat(req: Request, env: Env): Promise<Response> {
     t.uptimeS ?? null,
   );
   await env.DB.batch([device, history]);
-  return json({ ok: true, serverTime: seen });
+  // Settings must not keep the camera from checking in, or it would stay awake.
+  const settings = await syncSettings(env, deviceId, t.settings).catch((e) => console.error("settings", String(e)));
+  return json({ ok: true, serverTime: seen, settings: settings ?? undefined });
 }

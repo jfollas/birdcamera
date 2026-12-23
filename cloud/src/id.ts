@@ -1,5 +1,6 @@
 // ID pipeline — Queue consumer (INTERFACES.md §7, cloud SPEC §3.2). Pluggable backend.
 import { Env, IdJob, IdStatus, SpeciesGuess } from "./types";
+import { regionOf } from "./settings";
 import { downsizeForModel, makeThumbKey } from "./storage";
 
 export async function processJob(env: Env, job: IdJob): Promise<void> {
@@ -21,7 +22,7 @@ export async function processJob(env: Env, job: IdJob): Promise<void> {
 
   // 2) Species ID via the configured backend.
   const { species, notes, source } =
-    env.ID_BACKEND === "local" ? await identifyLocal(env, buf) : await identifyHaiku(env, buf);
+    env.ID_BACKEND === "local" ? await identifyLocal(env, buf) : await identifyHaiku(env, buf, await regionOf(env, job.deviceId));
 
   species.sort((a, b) => b.confidence - a.confidence);
   const top = species[0];
@@ -72,12 +73,18 @@ const ID_SCHEMA = {
   additionalProperties: false,
 };
 
-async function identifyHaiku(env: Env, buf: ArrayBuffer): Promise<IdResult> {
+async function identifyHaiku(env: Env, buf: ArrayBuffer, region: string): Promise<IdResult> {
   if (!env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY not set");
   const b64 = base64(buf);
   const prompt = [
     "Identify the bird or animal in this backyard feeder photo.",
     "List up to 3 candidates, best first, confidence 0..1. If no animal is present, return an empty species array.",
+    ...(region
+      ? [
+          `The feeder is in ${region}, and it is ${new Date().toLocaleString("en-US", { month: "long" })}.`,
+          "Prefer species that occur there at this time of year, unless the picture clearly shows another.",
+        ]
+      : []),
   ].join(" ");
 
   const resp = await fetch("https://api.anthropic.com/v1/messages", {

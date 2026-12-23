@@ -20,6 +20,8 @@
 #token     = bc_...
 #device_id = feeder-01
 
+# Motion and clips. Once anything was changed on the Settings page of the web app, that page decides
+# these (pir to clip_sound), not this file.
 # Motion sensor: on takes a photo when something warm moves
 #pir = on
 #pir_cooldown_s = 30

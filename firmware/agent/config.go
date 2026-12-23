@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"birdcam-agent/mcu"
 )
 
 // Config is loaded from a key=value file (default /config/birdcam.conf) with env overrides.
@@ -41,6 +43,8 @@ type Config struct {
 	TriggerFile    string // stub capture: touch this to fire an event
 	SampleStill    string // stub capture: still source
 	SampleClip     string // stub capture: clip source
+
+	app *appSettings // from the web app; these replace some of the above (settings.go)
 }
 
 func MustLoadConfig() *Config {
@@ -87,6 +91,7 @@ func MustLoadConfig() *Config {
 			c.set(k, v)
 		}
 	}
+	c.app = loadAppSettings(settingsPath(c))
 	return c
 }
 
@@ -111,7 +116,9 @@ func (c *Config) set(k, v string) {
 	case "pir":
 		c.PIR = v == "on"
 	case "pir_sensitivity":
-		c.PIRSensitivity = atoiOr(v, c.PIRSensitivity)
+		if n := atoiOr(v, 0); n >= 1 && n <= mcu.MaxPIRSensitivity {
+			c.PIRSensitivity = n
+		}
 	case "pir_cooldown_s":
 		c.PIRCooldownS = atoiOr(v, c.PIRCooldownS)
 	case "clip_s":

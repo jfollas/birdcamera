@@ -2,6 +2,7 @@
 import { Env, SpeciesGuess, VisitRecord, IdStatus, SCHEMA_VERSION } from "./types";
 import { accessUser } from "./auth";
 import { deleteShare, putShare } from "./share";
+import { getSettings, putSettings } from "./settings";
 import { deleteVisits, makeThumbKey, retentionDays } from "./storage";
 import { processJob } from "./id";
 import { HttpError, json, match, matchRest, nowIso, ulid } from "./util";
@@ -45,6 +46,11 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   {
     const m = match("/v1/devices/:id/wake", p);
     if (method === "POST" && m) return deviceWake(req, env, m.id);
+  }
+  {
+    const m = match("/v1/devices/:id/settings", p);
+    if (method === "GET" && m) return getSettings(req, env, m.id);
+    if (method === "PUT" && m) return putSettings(req, env, m.id);
   }
   {
     const m = match("/v1/devices/:id/snap", p);
