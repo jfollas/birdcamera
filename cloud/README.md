@@ -68,8 +68,10 @@ npx wrangler r2 bucket lifecycle add birdcam --expire-days 30   # verify exact f
 - **Images**: `src/storage.ts` currently passthrough-copies the thumbnail and sends the full
   still to Haiku. Enable Cloudflare Images + an `images` binding to resize (thumb ~320px,
   model input ≤768px) and cut token cost.
-- **Access**: client routes trust `Cf-Access-Authenticated-User-Email`; they must be reachable
-  only through an Access-protected hostname. Harden later by verifying the Access JWT.
+- **Access**: client routes verify the signed `Cf-Access-Jwt-Assertion` token (`src/auth.ts`). They need
+  `npx wrangler secret put ACCESS_TEAM_URL` (`https://<team>.cloudflareaccess.com`) and `ACCESS_AUD`
+  (the application's audience tag); without them every client route answers 500. The email header
+  alone is not trusted. Renaming the Zero Trust team changes the first value.
 - **Live**: `/v1/live` reads `STATE live:<device>`; wire the cloudflared Tunnel endpoint there.
 - Uploads go **through the Worker** (`PUT /v1/upload/{key}`, authed) rather than presigned R2
   URLs — simpler and keeps media private. Switch to presigned later if upload volume grows.

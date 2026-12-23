@@ -127,6 +127,14 @@ func goOnline(cfg Config, spool *Spool, preRollMs *atomic.Int64, sleeper *Sleepe
 		}
 		time.Sleep(time.Second)
 	}
+	if cfg.Sleep && cfg.WakeURL != "" {
+		// Before the first check-in, after which the camera may go to sleep.
+		err := armChip(&cfg)
+		if err != nil {
+			log.Printf("remote wake is off for the next sleep: %v", err)
+		}
+		sleeper.SetArmed(err == nil)
+	}
 	cl := NewClient(&cfg)
 	rc, err := cl.GetConfig()
 	for i := 0; i < 3 && err != nil; i++ {

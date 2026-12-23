@@ -32,6 +32,10 @@
 #sleep = on
 # Wake at least this often to check in, in seconds
 #checkin_s = 3600
+# Let the live view (through wake-relay/) wake it during sleep. Needs both, and sleep = on.
+# The token is sent unencrypted, so do not reuse the cloud token.
+#wake_url   = ws://wake.example.com:9999/v1/chip/feeder-01
+#wake_token = ...
 
 # Forget ALL saved settings first, including Wi-Fi and token
 #reset = yes

@@ -39,6 +39,20 @@ type Conn struct {
 	nc  net.Conn
 	br  *bufio.Reader
 	wmu sync.Mutex
+
+	// ReplyBytes is the size of the server's handshake reply.
+	ReplyBytes int
+}
+
+type countReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
 }
 
 // Dial opens ws:// or wss:// and completes the handshake. tlsConf is used for wss (nil = default
@@ -68,11 +82,13 @@ func Dial(rawurl string, headers map[string]string, tlsConf *tls.Config, timeout
 	if err != nil {
 		return nil, err
 	}
-	c := &Conn{nc: nc, br: bufio.NewReader(nc)}
+	cr := &countReader{r: nc}
+	c := &Conn{nc: nc, br: bufio.NewReader(cr)}
 	if err := c.handshake(u, headers, timeout); err != nil {
 		nc.Close()
 		return nil, err
 	}
+	c.ReplyBytes = cr.n - c.br.Buffered()
 	return c, nil
 }
 

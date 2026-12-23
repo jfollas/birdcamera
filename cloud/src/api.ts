@@ -38,7 +38,7 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
 /** The latest near-live snapshot the camera pushed (INTERFACES §6a). 204 when there is none yet.
  * `X-Frame-Age-Ms` tells the client how stale the frame is so it can show "live" vs "last seen". */
 async function liveFrame(req: Request, env: Env, url: URL): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const device = url.searchParams.get("device") ?? "feeder-01";
   const obj = await env.BUCKET.get(`${device}/live/latest.jpg`);
   if (!obj) return new Response(null, { status: 204 });
@@ -53,7 +53,7 @@ async function liveFrame(req: Request, env: Env, url: URL): Promise<Response> {
 /** Ask a camera to wake for a live look (INTERFACES.md §6). Delivered now if the camera is linked,
  * else queued until its next check-in. The DeviceHub owns delivery and the queue. */
 async function deviceWake(req: Request, env: Env, deviceId: string): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const body = await req.text();
   const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
   return stub.fetch(
@@ -63,7 +63,7 @@ async function deviceWake(req: Request, env: Env, deviceId: string): Promise<Res
 
 /** Link status for a camera: connected now, last seen, queued wakes. */
 async function deviceLinkState(req: Request, env: Env, deviceId: string): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
   return stub.fetch(new Request("https://hub/state"));
 }
@@ -132,7 +132,7 @@ async function toVisit(
 }
 
 async function listEvents(req: Request, env: Env, url: URL): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const q = url.searchParams;
   const limit = Math.min(Number(q.get("limit") ?? "50") || 50, 200);
   const cursor = q.get("cursor"); // event_id; return rows strictly older (DESC)
@@ -185,14 +185,14 @@ async function listEvents(req: Request, env: Env, url: URL): Promise<Response> {
 }
 
 async function getEvent(req: Request, env: Env, url: URL, id: string): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const row = await env.DB.prepare(`SELECT * FROM visits WHERE event_id=?`).bind(id).first<VisitRow>();
   if (!row) throw new HttpError(404, "unknown_event");
   return json(await toVisit(env, url.origin, row));
 }
 
 async function getMedia(req: Request, env: Env, url: URL): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const key = matchRest("/v1/media/", url.pathname)!;
   const obj = await env.BUCKET.get(key);
   if (!obj) throw new HttpError(404, "not_found");
@@ -203,7 +203,7 @@ async function getMedia(req: Request, env: Env, url: URL): Promise<Response> {
 }
 
 async function species(req: Request, env: Env): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const rows = (
     await env.DB.prepare(
       `SELECT species_id,
@@ -217,7 +217,7 @@ async function species(req: Request, env: Env): Promise<Response> {
 }
 
 async function stats(req: Request, env: Env, url: URL): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const range = url.searchParams.get("range") ?? "week";
   const byHour = (
     await env.DB.prepare(
@@ -235,13 +235,13 @@ async function stats(req: Request, env: Env, url: URL): Promise<Response> {
 }
 
 async function devices(req: Request, env: Env): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const rows = (await env.DB.prepare(`SELECT * FROM devices ORDER BY last_seen DESC`).all()).results;
   return json({ schemaVersion: SCHEMA_VERSION, devices: rows });
 }
 
 async function postLabel(req: Request, env: Env, id: string): Promise<Response> {
-  const user = accessUser(req);
+  const user = await accessUser(req, env);
   const body = (await req.json()) as { speciesId: string };
   if (!body.speciesId) throw new HttpError(400, "missing_species");
   await env.DB.prepare(`INSERT INTO labels (event_id, species_id, user, created_at) VALUES (?,?,?,?)`)
@@ -251,7 +251,7 @@ async function postLabel(req: Request, env: Env, id: string): Promise<Response> 
 }
 
 async function live(req: Request, env: Env, url: URL): Promise<Response> {
-  accessUser(req);
+  await accessUser(req, env);
   const device = url.searchParams.get("device") ?? "feeder-01";
   // TODO(tunnel): return the cloudflared Tunnel-brokered WebRTC/HLS endpoint for this device.
   const liveUrl = await env.STATE.get(`live:${device}`);

@@ -1,0 +1,36 @@
+[Unit]
+Description=Birdcam wake relay (camera Wi-Fi chip to the birdcam Worker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# /etc/birdcam-wake-relay.env holds WORKER_HOST=...
+EnvironmentFile=/etc/birdcam-wake-relay.env
+ExecStart=/usr/local/bin/birdcam-wake-relay -listen :9999
+Restart=always
+RestartSec=5
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+# No access to other services on this machine or its private networks, except DNS.
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+IPAddressAllow=127.0.0.53
+MemoryMax=64M
+TasksMax=64
+LimitNOFILE=256
+
+[Install]
+WantedBy=multi-user.target

@@ -17,12 +17,18 @@ import (
 // unmount the card, set the timer and send the command.
 
 const (
-	sleepExit = 42
+	sleepExit   = 42
+	maxCheckinS = 7 * 24 * 3600
 	// offlineWait is how long to stay up without getting anything done, such as with no Wi-Fi.
 	offlineWait = 60 * time.Second
 
-	wakeMotion = "0" // vendor wake reasons, from /tmp/wakeup_type
-	wakeTimer  = "6"
+	// remoteWait is how long to stay up after a remote wake for the cloud to say why (link.go).
+	remoteWait = 45 * time.Second
+
+	wakeMotion    = "0" // vendor wake reasons, from /tmp/wakeup_type
+	wakeRemote    = "1"
+	wakeTimer     = "6"
+	wakeRemoteWeb = "23" // what the chip's WebSocket wake really reports
 )
 
 var (
@@ -49,6 +55,7 @@ type Sleeper struct {
 	holdUntil time.Duration // uptime until which a cloud wake asked us to stay awake
 	photos    int
 	checkedIn bool
+	armed     bool // the chip has a working wake server (chipwake.go)
 }
 
 func NewSleeper(cfg *Config, spool *Spool) *Sleeper {
@@ -88,6 +95,13 @@ func (z *Sleeper) heldNow() bool {
 		return true
 	}
 	return held()
+}
+
+// SetArmed notes whether the chip can be woken remotely during the next sleep.
+func (z *Sleeper) SetArmed(v bool) {
+	z.mu.Lock()
+	z.armed = v
+	z.mu.Unlock()
 }
 
 // CheckedIn notes that the cloud has heard from the camera since it woke.
@@ -153,7 +167,13 @@ func (z *Sleeper) sincePhoto(now time.Time) (time.Duration, bool) {
 func (z *Sleeper) shouldSleep(up time.Duration, pending int) bool {
 	z.mu.Lock()
 	defer z.mu.Unlock()
-	if z.reason != wakeMotion && z.reason != wakeTimer {
+	switch z.reason {
+	case wakeMotion, wakeTimer:
+	case wakeRemote, wakeRemoteWeb:
+		if up < remoteWait {
+			return false
+		}
+	default:
 		// Power-on, button, USB or unknown: someone may want to connect.
 		if up < time.Duration(z.cfg.AwakeS)*time.Second {
 			return false
@@ -215,16 +235,31 @@ func (z *Sleeper) sleep(up time.Duration) {
 			log.Printf("sleep: clock: %v", err)
 		}
 	}
+	z.mu.Lock()
+	armed := z.armed
+	z.mu.Unlock()
+	if !armed {
+		// A server left from an earlier sleep would make the chip wake us when it cannot connect.
+		if err := clearChipServer(); err != nil {
+			log.Printf("sleep: remote wake: %v", err)
+		}
+	}
 	z.logWake(up)
 	if err := os.WriteFile(sleepFile, []byte(fmt.Sprintln(z.cfg.CheckinS)), 0o600); err != nil {
 		log.Printf("sleep: %v", err)
 		return
 	}
-	log.Printf("sleeping; check-in in %ds", z.cfg.CheckinS)
+	if err := setAlarm(uint32(z.cfg.CheckinS)); err != nil {
+		log.Printf("sleep: timer: %v", err) // boot.sh checks it, and falls back to a short one
+	}
+	log.Printf("sleeping; check-in in %ds, remote wake %v", z.cfg.CheckinS, armed)
 	exit(sleepExit)
 }
 
-var exit = os.Exit
+var (
+	exit     = os.Exit
+	setAlarm = mcu.SetAlarm
+)
 
 // logWake keeps one line per wake on the card, for working out what drains the battery.
 func (z *Sleeper) logWake(up time.Duration) {

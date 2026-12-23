@@ -41,6 +41,9 @@ func TestShouldSleep(t *testing.T) {
 		{"power on: then sleeps", "8", 300, true, 0, true},
 		{"USB", "5", 299, true, 0, false},
 		{"button", "2", 299, true, 0, false},
+		{"remote: time for the cloud to say why", "23", 44, true, 0, false},
+		{"remote: nobody watching", "23", 45, true, 0, true},
+		{"remote, other number", "1", 44, true, 0, false},
 		{"unknown reason", "", 299, true, 0, false},
 	} {
 		z := sleeperFor(t, c.reason)
@@ -79,6 +82,9 @@ func TestWakePhotoOncePerWakeAndCooldown(t *testing.T) {
 func TestSleepWaitsForCaptureAndLeavesTheWakeTime(t *testing.T) {
 	z := sleeperFor(t, "6")
 	z.cfg.PIR = false
+	fakeChip(t)
+	defer func(o func(uint32) error) { setAlarm = o }(setAlarm)
+	setAlarm = func(uint32) error { return nil }
 	defer func(o func() time.Duration, tcp string) { uptime, procNetTCP, exit = o, tcp, os.Exit }(uptime, procNetTCP)
 	procNetTCP = "/nonexistent"
 	// The fake exit parks the sleeper, as the real one never returns.

@@ -27,7 +27,9 @@ is sent together with charger-off/bypass, which looks like a shipping mode.
 | 5 | unknown |
 | 6 | kind: 0, 1 or 3 in the vendor app |
 
-`dev_mcu_test --alarm_set 1 <s>` sets it, `--alarm_info` reads it back.
+`--alarm_info` reads it back. **`dev_mcu_test --alarm_set 1 <s>` only works up to 255 s:** it keeps the
+low byte, so 300 becomes 44 and 3600 becomes 16. The chip itself takes the full number (300, 3600 and
+86400 read back correctly, 2026-12-23), so the agent sends the message directly (`agent/mcu/alarm.go`).
 
 ## Wake reason
 `/tmp/wakeup_type`, written by the MCU daemon at boot. Numbers follow the vendor's name list:
@@ -61,8 +63,10 @@ Installed on the camera 2026-12-22. Off unless `sleep = on`.
 - Power-on, button, USB or unknown wake: stays up `awake_s` (300) so someone can connect.
 - Stays up during an SSH/telnet session or while `/tmp/birdcam.stay-awake` exists.
 - Without Wi-Fi it sleeps 60 s after it last got something done; photos wait on the card.
-- The agent exits with code 42; `boot.sh` unmounts the card, sets the timer, **reads it back**, and
-  only then sleeps. If the timer is not set, the camera stays awake.
+- The agent sets the timer and exits with code 42; `boot.sh` unmounts the card, **reads the timer
+  back**, and only then sleeps. If it is wrong, `boot.sh` sets one of at most 240 s with the vendor's
+  tool; if that fails too, the camera stays awake.
+- Remote wake: with `wake_url` and `wake_token` set, see below.
 - The MCU clock is set before each sleep (`signal.addx.mcu.set.time`: year-2000, month, day, h, m, s,
   4 zero bytes, UTC). The system clock should start from it at boot.
 - With `pir = off`, motion still wakes the camera (the sensor must never be switched off). It just
@@ -91,7 +95,46 @@ each snapshot. Test 5 proved it.
 - Two timer check-ins followed on schedule, each awake about 7.4 s.
 - The bottom 20 or so rows of the photo are smeared. Cosmetic, cause unknown.
 
-## Remote wake-up for live view (research only, 2026-12-22; camera untouched)
+## Remote wake: proven 2026-12-23
+The Wi-Fi chip has its own WebSocket client. Given a server, it connects by itself, stays connected
+while the processor is off, and powers it on when the server sends `{"method":"WAKE_UP"}`. In one test
+(USB plugged in) SSH was back 10.7 s after the wake was sent. This overrides the research notes below
+where they differ.
+
+- Config: `signal.addx.mcu.set.websocket.info`, a 552-byte struct (`agent/mcu/wow.go`), not JSON.
+- The chip dials the port in the URL. The struct's port only sets its traffic filter; it must match.
+- While configured, the chip takes over all traffic with that server; the agent cannot reach it.
+- After repeated failures the chip wakes the processor. So clear the config when the server is gone.
+- TLS only for `wss` or port 443, and untested. Plain `ws` sends the token unencrypted.
+- The chip sends `KEEP_ALIVE` about every 13 s during sleep. Its battery cost is **not measured**.
+- The wake reason in `/tmp/wakeup_type` should be 23 (from the firmware); `--get_wakeup` said 1.
+
+- The chip reads the server's handshake reply into **256 bytes**; anything longer makes it hang up.
+  Cloudflare sends about 600, 360 of them `Report-To` and `Nel`, which a Worker cannot remove. So the
+  chip cannot connect straight to the Worker (tried 2026-12-23) and goes through a relay.
+
+How the agent uses it (`agent/chipwake.go`), when `sleep = on` and `wake_url`, `wake_token` are set:
+1. When online after each boot: clear the chip, log in to the server as a check, then configure the chip.
+2. If the check fails, the next sleep has no remote wake, only motion and the timer.
+3. After a remote wake: stay up at least 45 s for the cloud link to deliver the "watch live" request.
+
+The path is chip -> `wake-relay/` (a small service with a public port) -> Worker `/v1/chip/:id` -> `DeviceHub`.
+Pressing Watch queues the request and sends `WAKE_UP`; the camera boots, connects its normal link and
+collects the request. Tested 2026-12-23 from the live-view app: SSH back after about 11 s, first live
+frame about 20 s after pressing. The home address does not matter, as the chip dials out and is known by
+its token. With the relay restarted during sleep, the chip redialled in 3.3 s and the camera slept on. A
+real address change, where the old connection just goes silent, is not tested.
+
+Earlier the same day, with a stand-alone test server instead of the Worker (USB plugged in): the agent
+set up the chip, slept, and was woken remotely twice, with SSH back after 10.3 s and 9.2 s and reason 23.
+The first time it went back to sleep by itself after 45 s, as nobody was watching.
+
+**The timer runs fast while the chip is connected.** Set to 360 s it woke the camera after about 148 s,
+twice, with reason 6 (an earlier 180 s became about 75 s). The keep-alive, set to 30 s, went out every
+12.6 s. Both are about 2.4 times too fast, so probably the chip's clock miscounts in its connected
+sleep. Without the connection 120 s took about 117 s. Not corrected yet; an hour would be about 25 min.
+
+## Research notes on remote wake (2026-12-22, partly superseded)
 
 The goal: wake a sleeping camera on demand (someone taps "watch live") without waiting for the next
 timer check-in. The Wi-Fi chip stays powered during sleep and can power the main processor back up,

@@ -16,6 +16,9 @@ export interface Env {
   GATE_MODEL: string;
   LOCAL_ID_URL: string;
   RARE_SPECIES: string;
+  // Cloudflare Access, set as secrets to keep account details out of the repo
+  ACCESS_TEAM_URL?: string; // https://<team>.cloudflareaccess.com
+  ACCESS_AUD?: string; // the Access application's audience tag
   // secret
   ANTHROPIC_API_KEY?: string;
 }

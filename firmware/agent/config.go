@@ -34,6 +34,8 @@ type Config struct {
 	Link           bool   // hold a cloud WebSocket while awake, for live-view wake (link.go)
 	Sleep          bool   // sleep between visits; see sleep.go
 	CheckinS       int    // longest sleep: wake this often to check in
+	WakeURL        string // wake server for the Wi-Fi chip while asleep; "" = no remote wake (chipwake.go)
+	WakeToken      string // its login; not the cloud token, as it is sent unencrypted
 	AwakeS         int    // stay up this long after a power-on, button or USB wake
 	TriggerFile    string // stub capture: touch this to fire an event
 	SampleStill    string // stub capture: still source
@@ -78,7 +80,7 @@ func MustLoadConfig() *Config {
 	}
 	// env overrides (handy for dev on a workstation)
 	for _, k := range []string{"device_id", "token", "cloud_url", "spool_dir", "fw_version",
-		"heartbeat_s", "preroll_ms", "capture", "pir", "pir_sensitivity", "pir_cooldown_s", "clip_s", "link", "sleep", "checkin_s", "awake_s", "trigger_file", "sample_still", "sample_clip"} {
+		"heartbeat_s", "preroll_ms", "capture", "pir", "pir_sensitivity", "pir_cooldown_s", "clip_s", "link", "sleep", "checkin_s", "awake_s", "wake_url", "wake_token", "trigger_file", "sample_still", "sample_clip"} {
 		if v, ok := os.LookupEnv("BIRDCAM_" + strings.ToUpper(k)); ok {
 			c.set(k, v)
 		}
@@ -119,11 +121,15 @@ func (c *Config) set(k, v string) {
 	case "sleep":
 		c.Sleep = v == "on"
 	case "checkin_s":
-		if n := atoiOr(v, 0); n >= 60 { // a typo must not make it wake constantly
+		if n := atoiOr(v, 0); n >= 60 && n <= maxCheckinS { // a typo must not make it wake constantly
 			c.CheckinS = n
 		}
 	case "awake_s":
 		c.AwakeS = atoiOr(v, c.AwakeS)
+	case "wake_url":
+		c.WakeURL = v
+	case "wake_token":
+		c.WakeToken = v
 	case "trigger_file":
 		c.TriggerFile = v
 	case "sample_still":

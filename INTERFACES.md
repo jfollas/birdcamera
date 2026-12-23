@@ -137,7 +137,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `POST`| `/v1/events/{eventId}/label` | user correction of a species (feeds future tuning) |
 | `GET` | `/v1/devices` | camera list + last heartbeat/battery |
 | `POST`| `/v1/devices/{deviceId}/wake` | ask a camera to wake for a live look (§6a) |
-| `GET` | `/v1/devices/{deviceId}/link` | link status: connected now, last seen, queued wakes |
+| `GET` | `/v1/devices/{deviceId}/link` | link status: connected now, last seen, queued wakes, `wakeable` (chip connected) |
 
 Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
 
@@ -147,9 +147,15 @@ Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
 
 One **Durable Object per camera** (`DeviceHub`, keyed by `deviceId`) holds the camera's WebSocket
 and brokers wake commands. SQLite-backed, so it runs on the free Workers plan. This is a *command*
-channel only — it does not stream video, and it does not wake a camera out of deep sleep (that would
-need the Wi-Fi chip's own link; see `firmware/SLEEP.md`). While the camera sleeps it is not
-connected, so a wake is queued and delivered at the next check-in (10-minute expiry, newest 20 kept).
+channel only — it does not stream video. While the camera sleeps it is not connected, so a wake is
+queued and delivered when it next connects (10-minute expiry, newest 20 kept). If the camera's Wi-Fi
+chip is connected, it is told to power the camera on at once.
+
+- **Wi-Fi chip → cloud** (`GET /v1/chip/{deviceId}`, through `wake-relay/`; see `firmware/SLEEP.md`):
+  held while the camera sleeps. No bearer header: its first message is
+  `{"method":"AUTH","accessToken":"<wake token>",...}`, answered `{"method":"AUTH_RESPONSE","code":0}`.
+  Then `{"method":"KEEP_ALIVE",...}`. The cloud sends `{"method":"WAKE_UP"}`. The wake token is good for
+  this only; STATE holds its SHA-256 (hex) as `chip:<deviceId>`.
 
 - **Device → cloud** (`GET /v1/link`, device bearer, `Upgrade: websocket`): the agent dials this
   while awake and online and holds it open. Text frames, one JSON object each:
@@ -160,7 +166,7 @@ connected, so a wake is queued and delivered at the next check-in (10-minute exp
   - `{"t":"pong"}`
 - **Client → cloud** (`POST /v1/devices/{deviceId}/wake`, Access). Body (all optional):
   `{"reason":"watch","ttlS":120}` (`ttlS` clamped 10..900). Response:
-  `{"deviceConnected":bool,"delivered":bool,"queued":bool,"id":"<uuid>"}`.
+  `{"deviceConnected":bool,"delivered":bool,"queued":bool,"waking":bool,"id":"<uuid>"}` (`waking`: the chip was told).
 
 ---
 

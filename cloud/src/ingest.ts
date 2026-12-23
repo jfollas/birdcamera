@@ -19,6 +19,10 @@ export async function handleIngest(req: Request, env: Env, url: URL): Promise<Re
   if (method === "GET" && p === "/v1/config") return getConfig(req, env);
   if (method === "POST" && p === "/v1/heartbeat") return heartbeat(req, env);
   if (method === "GET" && p === "/v1/link") return deviceLink(req, env);
+  {
+    const m = match("/v1/chip/:id", p);
+    if (method === "GET" && m) return chipLink(req, env, m.id);
+  }
   if (method === "PUT" && p === "/v1/live") return putLiveFrame(req, env);
   return null;
 }
@@ -53,6 +57,21 @@ async function deviceLink(req: Request, env: Env): Promise<Response> {
   url.pathname = "/accept";
   const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
   return stub.fetch(new Request(url, req)); // forwards the Upgrade + the WebSocket to the DO
+}
+
+/**
+ * The Wi-Fi chip's own link, held while the camera sleeps. The chip cannot send our bearer header; it
+ * logs in with its first message, which DeviceHub checks. Its token arrives unencrypted (plain ws), so
+ * it is a separate one, good only for this, kept in STATE as chip:<deviceId> = SHA-256 hex.
+ */
+async function chipLink(req: Request, env: Env, deviceId: string): Promise<Response> {
+  if (req.headers.get("Upgrade") !== "websocket") throw new HttpError(426, "expected_websocket");
+  const hash = await env.STATE.get(`chip:${deviceId}`);
+  if (!hash) throw new HttpError(404, "not_found"); // also keeps strangers from creating hubs
+  const headers = new Headers(req.headers);
+  headers.set("x-chip-token-hash", hash);
+  const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
+  return stub.fetch(new Request("https://hub/chip", { headers }));
 }
 
 function assertOwns(deviceId: string, key: string) {

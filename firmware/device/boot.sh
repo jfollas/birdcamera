@@ -12,7 +12,7 @@ CONF=${BC_CONF:-/config/birdcam.conf}
 SD=${BC_SD:-/mnt/sd}
 SDDEV=${BC_SDDEV:-/dev/mmcblk0p1}
 AGENT=$SD/birdcam/bin/birdcam-agent
-KEYS="wifi_ssid wifi_pass wifi_ssid_2 wifi_pass_2 wifi_ssid_prev wifi_pass_prev device_id token cloud_url pir pir_sensitivity pir_cooldown_s clip_s link sleep checkin_s awake_s"
+KEYS="wifi_ssid wifi_pass wifi_ssid_2 wifi_pass_2 wifi_ssid_prev wifi_pass_prev device_id token cloud_url pir pir_sensitivity pir_cooldown_s clip_s link sleep checkin_s awake_s wake_url wake_token"
 CR=$(printf '\r')
 TAB=$(printf '\t')
 BOM=$(printf '\357\273\277')
@@ -156,11 +156,19 @@ sleep_now() {
     case $SECS in ""|*[!0-9]*) say "sleep: no wake time"; return ;; esac
     sync
     umount "$SD" 2>/dev/null || mount -o remount,ro "$SD"
-    dev_mcu_test --alarm_set 1 "$SECS" >/dev/null 2>&1
-    usleep 200000
+    # The agent has set the timer. The vendor's tool cannot: it keeps only the low byte, so 255 s is
+    # its limit. Use it as a fallback.
+    case $(dev_mcu_test --alarm_info 2>/dev/null) in
+        *"bEnable:1 sec:$SECS") ;;
+        *)
+            [ "$SECS" -gt 240 ] && SECS=240
+            say "sleep: the agent did not set the timer; using $SECS s"
+            dev_mcu_test --alarm_set 1 "$SECS" >/dev/null 2>&1
+            usleep 200000 ;;
+    esac
     # Never sleep without a timer that is sure to wake the camera again.
     case $(dev_mcu_test --alarm_info 2>/dev/null) in
-        *"bEnable:1 sec:$SECS"*)
+        *"bEnable:1 sec:$SECS")
             say "sleep: now, for up to $SECS s"
             dev_mcu_test --system_state 0 >/dev/null 2>&1
             sleep 20

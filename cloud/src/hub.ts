@@ -1,13 +1,15 @@
 // DeviceHub: one Durable Object per camera (keyed by deviceId). It holds the camera's live
 // WebSocket link (INTERFACES.md §6) and brokers "wake" commands:
 //   - camera connects (while awake) via GET /v1/link  -> routed here as /accept
+//   - the camera's Wi-Fi chip connects via GET /v1/chip/:id -> routed here as /chip. It stays
+//     connected while the camera sleeps, and powers the camera on when told to (firmware/SLEEP.md)
 //   - a client posts   POST /v1/devices/:id/wake      -> routed here as /wake
 //   - a client reads    GET /v1/devices/:id/link      -> routed here as /state
 // If the camera is connected the wake is delivered at once; otherwise it is queued (bounded, with
-// an expiry) and flushed when the camera next connects. Uses hibernatable WebSockets + the DO's
+// an expiry), the chip is told to wake the camera, and the queue is flushed when the camera next connects. Uses hibernatable WebSockets + the DO's
 // SQLite-backed storage, so it runs on the free Workers plan.
 import { Env } from "./types";
-import { json } from "./util";
+import { json, sha256Hex } from "./util";
 
 interface Wake {
   id: string;
@@ -20,19 +22,103 @@ const QUEUE_PREFIX = "q:";
 const MAX_QUEUE = 20;
 const QUEUE_TTL_MS = 10 * 60 * 1000; // deliver a queued wake within 10 minutes or drop it
 
+const CHIP = "chip"; // socket tag
+const CHIP_AUTH_MS = 15_000; // a chip socket that has not logged in by then is dropped
+const MAX_CHIP_MSG = 4096;
+
+// Kept on the socket itself, so it survives hibernation without storage writes.
+interface ChipState {
+  tokenHash: string;
+  at: number;
+  seen: number;
+  authed: boolean;
+}
+
 export class DeviceHub implements DurableObject {
   constructor(private state: DurableObjectState, private env: Env) {}
 
   async fetch(req: Request): Promise<Response> {
     const p = new URL(req.url).pathname;
     if (p === "/accept") return this.accept(req);
+    if (p === "/chip") return this.acceptChip(req);
     if (p === "/wake") return this.wake(req);
     if (p === "/state") return this.state_();
     return new Response("not found", { status: 404 });
   }
 
   private live(): WebSocket[] {
-    return this.state.getWebSockets();
+    const chips = new Set(this.state.getWebSockets(CHIP));
+    return this.state.getWebSockets().filter((ws) => !chips.has(ws));
+  }
+
+  // --- the Wi-Fi chip's link. Its protocol is fixed by the vendor's firmware: it sends AUTH, wants
+  // AUTH_RESPONSE with code 0, then sends KEEP_ALIVE; WAKE_UP makes it power the camera on. ---
+
+  private async acceptChip(req: Request): Promise<Response> {
+    const tokenHash = req.headers.get("x-chip-token-hash");
+    if (!tokenHash || req.headers.get("Upgrade") !== "websocket") {
+      return new Response("expected websocket", { status: 426 });
+    }
+    const now = Date.now();
+    for (const ws of this.state.getWebSockets(CHIP)) {
+      const c = ws.deserializeAttachment() as ChipState;
+      if (!c.authed && now - c.at > CHIP_AUTH_MS) this.drop(ws);
+    }
+    const pair = new WebSocketPair();
+    this.state.acceptWebSocket(pair[1], [CHIP]);
+    pair[1].serializeAttachment({ tokenHash, at: now, seen: now, authed: false } satisfies ChipState);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  private async chipMessage(ws: WebSocket, c: ChipState, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== "string" || message.length > MAX_CHIP_MSG) return this.drop(ws);
+    let m: { method?: unknown; accessToken?: unknown };
+    try {
+      m = JSON.parse(message) ?? {};
+    } catch {
+      return this.drop(ws);
+    }
+    if (m.method === "AUTH") {
+      // Comparing hashes: how long it takes says nothing useful about the token.
+      if ((await sha256Hex(String(m.accessToken ?? ""))) !== c.tokenHash) return this.drop(ws);
+      for (const old of this.state.getWebSockets(CHIP)) {
+        if (old !== ws && (old.deserializeAttachment() as ChipState).authed) this.drop(old);
+      }
+      c.authed = true;
+      ws.send(JSON.stringify({ method: "AUTH_RESPONSE", code: 0 }));
+    } else if (!c.authed) {
+      return this.drop(ws);
+    }
+    c.seen = Date.now();
+    ws.serializeAttachment(c);
+  }
+
+  private drop(ws: WebSocket): void {
+    try {
+      ws.close(1008);
+    } catch {
+      // already closed
+    }
+  }
+
+  private chips(): WebSocket[] {
+    return this.state
+      .getWebSockets(CHIP)
+      .filter((ws) => ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as ChipState).authed);
+  }
+
+  // wakeChip asks the chip to power the camera on. True only means that the message was sent.
+  private wakeChip(): boolean {
+    let sent = false;
+    for (const ws of this.chips()) {
+      try {
+        ws.send(JSON.stringify({ method: "WAKE_UP" }));
+        sent = true;
+      } catch {
+        // socket going away
+      }
+    }
+    return sent;
   }
 
   private async accept(req: Request): Promise<Response> {
@@ -79,11 +165,12 @@ export class DeviceHub implements DurableObject {
     };
     const live = this.live();
     if (live.length && live.some((ws) => this.trySend(ws, w))) {
-      return json({ deviceConnected: true, delivered: true, queued: false, id: w.id });
+      return json({ deviceConnected: true, delivered: true, queued: false, waking: false, id: w.id });
     }
     await this.state.storage.put(QUEUE_PREFIX + Date.now().toString().padStart(14, "0") + ":" + w.id, w);
     await this.trim();
-    return json({ deviceConnected: false, delivered: false, queued: true, id: w.id });
+    const waking = this.wakeChip(); // after queueing, so the camera finds the wake when it connects
+    return json({ deviceConnected: false, delivered: false, queued: true, waking, id: w.id });
   }
 
   private async trim(): Promise<void> {
@@ -99,8 +186,11 @@ export class DeviceHub implements DurableObject {
       this.state.storage.get<{ fw: string; uptimeS: number; at: number }>("hello"),
     ]);
     const q = await this.state.storage.list({ prefix: QUEUE_PREFIX });
+    const chips = this.chips();
     return json({
       connected: this.live().length > 0,
+      wakeable: chips.length > 0,
+      chipSeenMs: chips.length ? Math.max(...chips.map((ws) => (ws.deserializeAttachment() as ChipState).seen)) : null,
       connectedAtMs: connectedAt ?? null,
       disconnectedAtMs: disconnectedAt ?? null,
       lastSeenMs: lastSeen ?? null,
@@ -112,6 +202,8 @@ export class DeviceHub implements DurableObject {
   // --- hibernatable WebSocket callbacks ---
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const chip = ws.deserializeAttachment() as ChipState | null; // only chip sockets have one
+    if (chip) return this.chipMessage(ws, chip, message);
     await this.state.storage.put("lastSeen", Date.now());
     if (typeof message !== "string") return;
     let m: { t?: string; fw?: unknown; uptimeS?: unknown };
@@ -133,7 +225,7 @@ export class DeviceHub implements DurableObject {
   }
 
   async webSocketClose(ws: WebSocket, code: number, _reason: string, _clean: boolean): Promise<void> {
-    await this.state.storage.put("disconnectedAt", Date.now());
+    if (!ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
     try {
       ws.close(code < 1000 || code > 4999 ? 1000 : code);
     } catch {
@@ -141,7 +233,7 @@ export class DeviceHub implements DurableObject {
     }
   }
 
-  async webSocketError(_ws: WebSocket): Promise<void> {
-    await this.state.storage.put("disconnectedAt", Date.now());
+  async webSocketError(ws: WebSocket): Promise<void> {
+    if (!ws.deserializeAttachment()) await this.state.storage.put("disconnectedAt", Date.now());
   }
 }
