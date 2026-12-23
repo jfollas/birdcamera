@@ -1,13 +1,12 @@
 // ID pipeline — Queue consumer (INTERFACES.md §7, cloud SPEC §3.2). Pluggable backend.
-import { Env, IdJob, IdStatus, SpeciesGuess } from "./types";
+import { Env, IdJob, IdOutcome, IdStatus, SpeciesGuess } from "./types";
 import { regionOf } from "./settings";
 import { downsizeForModel, makeThumbKey } from "./storage";
 
-export async function processJob(env: Env, job: IdJob): Promise<void> {
+export async function processJob(env: Env, job: IdJob): Promise<IdOutcome> {
   const buf = await downsizeForModel(env, job.stillKey);
   if (!buf) {
-    await finish(env, job, "error", [], "still_missing");
-    return;
+    return finish(env, job, "error", [], "still_missing");
   }
 
   // 1) Free Workers AI gate: short-circuit obvious non-bird frames. The model works at 224x224, so the
@@ -15,8 +14,7 @@ export async function processJob(env: Env, job: IdJob): Promise<void> {
   if (env.GATE_MODEL) {
     const thumb = await env.BUCKET.get(makeThumbKey(job.stillKey));
     if (!(await birdLikely(env, thumb ? await thumb.arrayBuffer() : buf))) {
-      await finish(env, job, "no_bird", [], undefined, "workers-ai");
-      return;
+      return finish(env, job, "no_bird", [], undefined, "workers-ai");
     }
   }
 
@@ -29,7 +27,7 @@ export async function processJob(env: Env, job: IdJob): Promise<void> {
   const threshold = Number(env.CONF_THRESHOLD) || 0.6;
   const status: IdStatus = !top ? "unknown" : top.confidence >= threshold ? "identified" : "unknown";
 
-  await finish(env, job, status, species, notes, source);
+  return finish(env, job, status, species, notes, source);
 }
 
 async function birdLikely(env: Env, buf: ArrayBuffer): Promise<boolean> {
@@ -62,8 +60,9 @@ const ID_SCHEMA = {
           commonName: { type: "string" },
           sciName: { type: "string" },
           confidence: { type: "number", description: "0 to 1" },
+          bird: { type: "boolean", description: "false for a squirrel, person or other non-bird" },
         },
-        required: ["speciesId", "commonName", "sciName", "confidence"],
+        required: ["speciesId", "commonName", "sciName", "confidence", "bird"],
         additionalProperties: false,
       },
     },
@@ -142,7 +141,7 @@ async function finish(
   species: SpeciesGuess[],
   notes?: string,
   source?: string,
-): Promise<void> {
+): Promise<IdOutcome> {
   const idedAt = new Date().toISOString();
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
@@ -159,7 +158,17 @@ async function finish(
     );
   });
   await env.DB.batch(stmts);
-  // TODO(notify): if status==='identified' and firstOfSpecies/rare, send a Web Push.
+
+  const top = species[0];
+  const bird = !!top && top.bird !== false;
+  let isNew = false;
+  if (status === "identified" && bird) {
+    const r = await env.DB.prepare(`INSERT OR IGNORE INTO species_seen (device_id, species_id, first_at) VALUES (?,?,?)`)
+      .bind(job.deviceId, top.speciesId, idedAt)
+      .run();
+    isNew = r.meta.changes > 0;
+  }
+  return { status, name: top && (top.commonName || top.speciesId), bird, isNew, notes };
 }
 
 function base64(buf: ArrayBuffer): string {

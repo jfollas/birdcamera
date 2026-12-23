@@ -27,6 +27,8 @@ export interface Env {
   ACCESS_AUD?: string; // the Access application's audience tag
   // secret
   ANTHROPIC_API_KEY?: string;
+  PUSH_KEY?: string; // signs alerts (scripts/push-key.mjs); without it there are none
+  PUSH_HOSTS?: string; // more push services to allow, for tests
 }
 
 export const SCHEMA_VERSION = 1;
@@ -74,6 +76,16 @@ export interface SpeciesGuess {
   commonName?: string;
   sciName?: string;
   confidence: number;
+  bird?: boolean; // false for squirrels and the like; not stored
+}
+
+/** What naming a visit came to. */
+export interface IdOutcome {
+  status: IdStatus;
+  name?: string; // of the best guess
+  bird: boolean;
+  isNew: boolean; // a bird species never named before on this camera
+  notes?: string;
 }
 
 /** Visit record returned to the client (INTERFACES.md §3). */

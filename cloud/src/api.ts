@@ -2,6 +2,7 @@
 import { Env, SpeciesGuess, VisitRecord, IdStatus, SCHEMA_VERSION } from "./types";
 import { accessUser } from "./auth";
 import { deleteShare, putShare } from "./share";
+import { getPushKey, putAlerts, testAlert } from "./alerts";
 import { getSettings, putSettings } from "./settings";
 import { deleteVisits, makeThumbKey, retentionDays } from "./storage";
 import { processJob } from "./id";
@@ -51,6 +52,15 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     const m = match("/v1/devices/:id/settings", p);
     if (method === "GET" && m) return getSettings(req, env, m.id);
     if (method === "PUT" && m) return putSettings(req, env, m.id);
+  }
+  if (method === "GET" && p === "/v1/push/key") return getPushKey(req, env);
+  {
+    const m = match("/v1/devices/:id/alerts", p);
+    if (method === "PUT" && m) return putAlerts(req, env, url, m.id);
+  }
+  {
+    const m = match("/v1/devices/:id/alerts/test", p);
+    if (method === "POST" && m) return testAlert(req, env, m.id);
   }
   {
     const m = match("/v1/devices/:id/snap", p);

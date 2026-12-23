@@ -14,6 +14,9 @@ export const APP_HTML = `<!DOCTYPE html>
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
 <link rel="icon" href="/favicon.png" type="image/png" sizes="192x192" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Karla:wght@400;700&family=Source+Serif+4:wght@600&display=swap" />
@@ -187,6 +190,7 @@ export const APP_HTML = `<!DOCTYPE html>
   .set > :first-child { flex: 1; min-width: 0; } .set > :last-child { flex: none; }
   .set h3 { font: 700 15px/20px var(--sans); } .set p { margin-top: 2px; color: var(--ink-2); max-width: 46ch; }
   .set .seg > * { padding: 4px 14px; letter-spacing: .2px; text-transform: none; white-space: nowrap; }
+  .alerts { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; } .alerts .seg button:disabled { cursor: default; }
   .set input { width: 200px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--outline); border-radius: 10px; background: var(--low); color: var(--ink); font: 400 16px/20px var(--sans); }
 
   dialog { width: min(960px, calc(100vw - 24px)); max-width: none; padding: 16px; border: 1px solid var(--primary-container); border-radius: 16px; background: var(--stage); color: var(--on-stage); }
@@ -220,7 +224,7 @@ export const APP_HTML = `<!DOCTYPE html>
     .overlay { padding: 10px; gap: 2px; } .overlay .mascot { width: 96px; margin: 0; }
     nav.seg { gap: 0; } nav.seg > * { min-height: 36px; padding: 4px 9px; font-size: 11px; letter-spacing: .3px; }
     .settings section { padding: 4px 16px; } .set { flex-direction: column; align-items: stretch; gap: 12px; }
-    .set .seg { display: flex; flex-wrap: wrap; border-radius: 22px; } .set .seg > * { flex: 1; justify-content: center; padding: 4px 4px; } .set input { flex: 1; width: auto; min-width: 0; }
+    .set .seg { display: flex; flex-wrap: wrap; border-radius: 22px; } .alerts { align-items: stretch; } .set .seg > * { flex: 1; justify-content: center; padding: 4px 4px; } .set input { flex: 1; width: auto; min-width: 0; }
     .pill { padding: 4px 10px; min-height: 28px; }
     main.wrap { padding-top: 16px; }
     .display { font-size: 28px; line-height: 34px; letter-spacing: -.25px; }
@@ -360,12 +364,15 @@ export const APP_HTML = `<!DOCTYPE html>
   <p class="setstate" id="setState" role="status">Loading…</p>
   <div class="settings" id="setBox" hidden>
     <section aria-labelledby="h1s"><h2 id="h1s">Visits</h2>
-      <div class="set"><div><h3 id="lMotion">Motion photos</h3><p>Photograph whatever moves at the feeder. When off, motion still wakes the camera for a moment, so this saves only a little battery.</p></div><div class="seg" data-set="motion" role="group" aria-labelledby="lMotion"></div></div>
+      <div class="set"><div><h3 id="lMotion">Motion photos</h3><p>The camera’s on/off switch. When off, nothing at the feeder is photographed and there are no alerts. Live view still works. Motion still wakes the camera for a moment, which uses a little battery.</p></div><div class="seg" data-set="motion" role="group" aria-labelledby="lMotion"></div></div>
       <!-- Hidden: it made no difference when measured (agent/settings.go, pirLevels). -->
       <div class="set" hidden><div><h3 id="lSens">Motion sensitivity</h3><p>Lower it if wind or shadows set the camera off. Raise it if it misses small birds.</p></div><div class="seg" data-set="sensitivity" role="group" aria-labelledby="lSens"></div></div>
       <div class="set"><div><h3 id="lGap">Time between visits</h3><p>The shortest wait before the next photo. Longer saves battery when one bird stays a while.</p></div><div class="seg" data-set="gapS" role="group" aria-labelledby="lGap"></div></div>
       <div class="set"><div><h3 id="lClip">Clip length</h3><p>Video saved with each photo. Shorter saves battery.</p></div><div class="seg" data-set="clipS" role="group" aria-labelledby="lClip"></div></div>
       <div class="set"><div><h3 id="lSound">Sound</h3><p>Use the microphone in clips and live view. Turn it off if people talk nearby.</p></div><div class="seg" data-set="sound" role="group" aria-labelledby="lSound"></div></div>
+    </section>
+    <section aria-labelledby="h3s"><h2 id="h3s">Alerts</h2>
+      <div class="set"><div><h3 id="lAlert">Alerts on this device</h3><p id="alertText">A notification when something visits. At most one every 15 minutes, but a new species always gets through. Each phone or computer has its own choice.</p></div><div class="alerts"><div class="seg" id="alertLevel" role="group" aria-labelledby="lAlert"></div><button class="btn" id="alertTest" hidden>Send a test</button></div></div>
     </section>
     <section aria-labelledby="h2s"><h2 id="h2s">Naming birds</h2>
       <form class="set" id="regionForm"><div><label for="region"><h3>Region</h3></label><p>Rules out birds that don’t live near you. A state or province is enough. It is sent to Anthropic with each photo that needs a name.</p></div>
@@ -1067,9 +1074,97 @@ export const APP_HTML = `<!DOCTYPE html>
     this.setCustomValidity(ok ? "" : "Letters only, for example a state");
   };
 
+  // ---- alerts on this device ----------------------------------------------
+  // "off" also when the browser holds a sign-up made with another key, which would get nothing.
+  var alerts = { level: "off", key: null, reg: null, sub: null, busy: false, ready: false };
+  var ALERTS_TEXT = $("alertText").textContent;
+  function drawAlerts(problem) {
+    if (problem !== undefined) alerts.problem = problem;
+    chips($("alertLevel"), [["off", "Off"], ["new", "New species"], ["birds", "Birds"], ["any", "Any motion"]], alerts.level, pickAlerts, "");
+    $("alertLevel").querySelectorAll("button").forEach(function (b) { b.disabled = !alerts.ready || alerts.busy; });
+    $("alertText").textContent = alerts.problem || ALERTS_TEXT;
+    $("alertTest").hidden = alerts.level === "off"; $("alertTest").disabled = alerts.busy;
+  }
+  function putAlerts(level) {
+    return send("PUT", "/v1/devices/" + DEV + "/alerts", { subscription: alerts.sub.toJSON(), level: level });
+  }
+  function sameKey(sub, key) {
+    var k = sub.options && sub.options.applicationServerKey;
+    if (!k) return true; // this browser does not tell
+    return btoa(String.fromCharCode.apply(null, new Uint8Array(k))).split("+").join("-").split("/").join("_").split("=").join("") === key;
+  }
+  function keyBytes(k) {
+    return Uint8Array.from(atob(k.split("-").join("+").split("_").join("/")), function (c) { return c.charCodeAt(0); });
+  }
+  function loadAlerts() {
+    if (alerts.busy || alerts.ready) return;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      var ios = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+      return drawAlerts(ios ? "On an iPhone or iPad, first add PerchCam to the Home Screen (Share, then Add to Home Screen) and open it from there."
+        : "This browser cannot show alerts.");
+    }
+    if (Notification.permission === "denied") return drawAlerts("Notifications from PerchCam are blocked in this browser’s settings. Allow them there, then reload this page.");
+    alerts.busy = true; drawAlerts();
+    getJson("/v1/push/key").then(function (d) {
+      if (!d.key) throw "Alerts are not set up on the server yet.";
+      alerts.key = d.key;
+      return navigator.serviceWorker.register("/sw.js");
+    }).then(function () { return navigator.serviceWorker.ready; })
+      .then(function (reg) { alerts.reg = reg; return reg.pushManager.getSubscription(); })
+      .then(function (sub) {
+        if (sub && !sameKey(sub, alerts.key)) return sub.unsubscribe().then(function () { return null; });
+        return sub;
+      }).then(function (sub) {
+        alerts.sub = sub;
+        return sub ? putAlerts() : { level: "off" };
+      }).then(function (d) { alerts.level = d.level; alerts.ready = true; alerts.busy = false; drawAlerts(""); })
+      .catch(function (e) { alerts.busy = false; drawAlerts(typeof e === "string" ? e : "Alerts could not be loaded. Reload the page to try again."); });
+  }
+  function pickAlerts(level) {
+    if (alerts.busy || level === alerts.level) return;
+    alerts.busy = true;
+    // Asking for permission has to come first: browsers allow it only right after a press.
+    var ask = level === "off" ? Promise.resolve("granted") : Promise.resolve(Notification.requestPermission());
+    drawAlerts();
+    ask.then(function (p) {
+      if (p !== "granted") throw "Notifications were not allowed, so alerts stay off.";
+      return alerts.sub || alerts.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(alerts.key) });
+    }).then(function (sub) {
+      alerts.sub = sub;
+      return putAlerts(level);
+    }).then(function (d) {
+      alerts.level = d.level;
+      if (level !== "off") return;
+      var old = alerts.sub; alerts.sub = null;
+      return old.unsubscribe().catch(function () {}); // the server has forgotten it already
+    }).catch(function (e) { toast(typeof e === "string" ? e : "That could not be saved. Try again."); })
+      .then(function () { alerts.busy = false; drawAlerts(); });
+  }
+  $("alertTest").onclick = function () {
+    var b = this; b.disabled = true;
+    send("POST", "/v1/devices/" + DEV + "/alerts/test", { endpoint: alerts.sub.endpoint })
+      .then(function () { toast("Sent. It should appear in a few seconds."); }, function () { toast("The test could not be sent."); })
+      .then(function () { b.disabled = false; });
+  };
+  if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", function (e) {
+    if (e.data && typeof e.data.go === "string") { if (location.hash === e.data.go) route(); else location.hash = e.data.go; }
+  });
+  // An alert was tapped: the visit opens over the gallery.
+  function openFromAlert(id) {
+    getJson("/v1/events/" + encodeURIComponent(id)).then(function (v) {
+      ["viewer", "shareDlg"].forEach(function (d) { if ($(d).open) $(d).close(); });
+      openVisit(v);
+    }).catch(function () { toast("That visit is no longer there."); });
+  }
+
   // ---- views and boot -----------------------------------------------------
   function refresh(keepGrid) { loadSummary(); loadRecent(); if (!keepGrid && !$("viewGallery").hidden) loadGallery(false); }
   function route() {
+    if (location.hash.indexOf("#visit=") === 0) {
+      var id = decodeURIComponent(location.hash.slice(7));
+      history.replaceState(null, "", location.pathname + location.search + "#gallery");
+      openFromAlert(id);
+    }
     var view = location.hash === "#gallery" ? "Gallery" : location.hash === "#settings" ? "Settings" : "Live";
     if (view !== "Live" && watching) setWatching(false); // the picture is out of sight, so let the camera sleep
     ["Live", "Gallery", "Settings"].forEach(function (v) {
@@ -1078,7 +1173,7 @@ export const APP_HTML = `<!DOCTYPE html>
     });
     document.title = { Live: "Feeder Live", Gallery: "Photos & Clips", Settings: "Settings" }[view] + " · PerchCam";
     scrollTo(0, 0);
-    refresh(); loadSettings();
+    refresh(); loadSettings(); if (view === "Settings") loadAlerts();
   }
   $("deviceName").textContent = DEVICE;
   function tickClock() { $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }

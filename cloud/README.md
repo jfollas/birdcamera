@@ -25,6 +25,8 @@ src/index.ts          entry: fetch router (no queue consumer — ID is inline)
 src/ingest.ts         device routes: /v1/events, /v1/upload, /v1/complete (runs ID), /v1/config, /v1/heartbeat
 src/api.ts            client routes (behind Access): events, species, stats, devices, media, live
 src/id.ts             processJob(): Workers AI gate + Haiku/local species ID (called inline from /complete)
+src/alerts.ts        who wants alerts, and what is worth one; src/push.ts encrypts and signs them
+public/sw.js         shows them in the browser
 src/settings.ts      the Settings page: stored here, handed to the camera with its heartbeat
 src/storage.ts        R2: photo and thumbnail from the full-size frame (Media binding), deletion
 src/auth.ts           device bearer token (KV) + Access user
@@ -87,3 +89,13 @@ by a separate Worker, `shared-pages`, on its own hostname; it is not in this rep
   for a purpose-built detector if the gate lets too much through and wastes Haiku calls.
 
 Local dev: `npm run dev` (uses local D1/R2 simulation).
+
+## Alerts
+They need a signing key, stored as a secret. Nobody has to see it:
+```
+node scripts/push-key.mjs | npx wrangler secret put PUSH_KEY
+```
+Without it the app says alerts are not set up. A new key ends all alerts until each device turns them on again.
+Browser makers' services (Google, Apple, Mozilla, Microsoft) pass the alerts on. They cannot read them, but do see
+the app's address. On an iPhone or iPad the app must be on the Home Screen. Removing someone from Access does not
+stop alerts on their devices: delete their rows from `push_subs`.

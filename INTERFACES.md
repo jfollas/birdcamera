@@ -149,6 +149,9 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `GET` | `/v1/live` | returns the current live-view endpoint (WebRTC/HLS via Tunnel) |
 | `POST`| `/v1/events/{eventId}/label` | user correction of a species (feeds future tuning) |
 | `GET`, `PUT` | `/v1/devices/{deviceId}/settings` | the Settings page (§4a); `PUT` takes any subset |
+| `GET` | `/v1/push/key` | `{key}` for signing up a browser; null = alerts are not set up |
+| `PUT` | `/v1/devices/{deviceId}/alerts` | `{subscription, level: "new"\|"birds"\|"any"\|"off"}` (§4b); without `level` it only answers with the current one |
+| `POST` | `/v1/devices/{deviceId}/alerts/test` | `{endpoint}`: send that browser an example |
 | `GET` | `/v1/devices` | camera list + last heartbeat/battery |
 | `POST`| `/v1/devices/{deviceId}/wake` | ask a camera to wake for a live look (§6a) |
 | `GET` | `/v1/live/watch?device=` | WebSocket upgrade: live video and sound (§6a) |
@@ -224,6 +227,15 @@ Chosen in the app, stored by the cloud, used and checked by the camera.
 - The camera refuses values outside the limits, and then goes on reporting the old `rev`.
 - App: `{"camera": {…}, "region": "Ohio", "waiting": bool, "reportedAt": …}`. `region` stays in the cloud, where
   it goes into the prompt for naming birds.
+
+## 4b. Alerts
+Web Push notifications, sent after a visit was named (`cloud/src/alerts.ts`). Every phone or computer signs up for
+itself.
+- Levels: `new` (a bird species never named before), `birds`, `any` (also other animals, empty photos and visits
+  that could not be named). At most one alert per device in 15 minutes; a new species always gets through.
+- None for `trigger: "manual"`, for snaps from the app, or for visits that started over 30 minutes before upload.
+- Message, encrypted for the one browser: `{title, body, visit: eventId, image: "/v1/media/…"}`. The app opens a
+  visit from `#visit={eventId}`.
 
 ## 5. Auth
 

@@ -1,9 +1,11 @@
 // Device-facing routes (INTERFACES.md §4, firmware-facing). Auth = device bearer token.
-import { Env, EventInput, SCHEMA_VERSION } from "./types";
+import { Env, EventInput, SCHEMA_VERSION, IdOutcome } from "./types";
 import { deviceAuth } from "./auth";
 import { HttpError, json, match, matchRest, nowIso } from "./util";
 import { developFull, generateThumb, makeFullKey, makeThumbKey } from "./storage";
 import { syncSettings } from "./settings";
+import { alertVisit } from "./alerts";
+import { waitUntil } from "cloudflare:workers";
 import { processJob } from "./id";
 
 /** Returns a Response if this request is an ingest route, else null (not ours). */
@@ -172,13 +174,11 @@ async function completeEvent(req: Request, env: Env, eventId: string): Promise<R
   // (identified|unknown|no_bird|error). On an exception (backend down, etc.) we mark the
   // visit 'failed' and still return 200 — the media is safely stored; there is no auto-retry.
   let status = "queued";
+  let found: IdOutcome | null = null;
   if (row.still_key) {
     try {
-      await processJob(env, { eventId, deviceId, stillKey: row.still_key });
-      const r = await env.DB.prepare(`SELECT status FROM visits WHERE event_id=?`)
-        .bind(eventId)
-        .first<{ status: string }>();
-      status = r?.status ?? "queued";
+      found = await processJob(env, { eventId, deviceId, stillKey: row.still_key });
+      status = found.status;
     } catch (e) {
       console.error("inline id failed", eventId, e);
       await env.DB.prepare(`UPDATE visits SET status='failed', id_notes=? WHERE event_id=?`)
@@ -186,6 +186,8 @@ async function completeEvent(req: Request, env: Env, eventId: string): Promise<R
         .run();
       status = "failed";
     }
+    // Afterwards, so that the camera need not stay awake for it.
+    waitUntil(alertVisit(env, eventId, found).catch((e) => console.error("alerts", String(e))));
   }
   return json({ ok: true, status });
 }
