@@ -20,17 +20,14 @@ built-in copy means rewriting the whole `system` partition.
 | Built-in storage ready / card ready | 1.2 s / 2.25 s after boot |
 | Agent starts today | 2.3 s after boot |
 
-- **If `/system` cannot be mounted, rcS runs the vendor's `recovery`.** It reboots into a separate vendor
-  system without our software, Wi-Fi settings or SSH. Assume that getting back then needs the flash clip
-  (CH341A) and `flash_backup/`. So an image is checked in flash before any reboot.
+- **If `/system` cannot be mounted, rcS runs the vendor's `recovery`**, a separate system in its own
+  partition. We may still be able to reach the camera there (see "Update and recovery options"), but that is
+  untested, so plan on needing the flash clip (CH341A) and `flash_backup/`. An image is checked in flash
+  before any reboot.
 - If `/system` mounts but our files in it are bad, `/config/app.sh` and `boot.sh` still run: Wi-Fi and
   telnet come up. SSH does not, as dropbear is in `/system`.
-- **The vendor's SD-card update (`upgrade.fw` in the card's root) does not run at a normal power-on any
-  more.** The check is in the vendor's `dev_app`, which our image replaces. The vendor's `recovery` system
-  has the same check of its own (found by reading its program, never tried). So a card with the stock
-  `upgrade.fw` may bring the camera back once it is in recovery, without a flash clip. Unknown: whether
-  recovery installs it without the vendor's app or cloud, whether it checks a signature, and which
-  partitions it rewrites.
+- The vendor's SD-card update (`upgrade.fw`) does not run at a normal power-on any more: that check is in the
+  vendor's `dev_app`, which our image replaces.
 
 ## Ready to start when
 
@@ -52,9 +49,6 @@ memory, as unpacked program pages are dropped and unpacked again when memory is 
 
 **Decision:** use the fastest format that fits. If none beats 2.3 s, built-in becomes only the fallback
 for a missing card, the card copy stays the default, and steps 2 to 5 still apply.
-
-The vendor's SD-card update is not a way to install our image: it would mean booting into `recovery` on
-purpose, with no way in if it refuses the file. Use the hand-flash below.
 
 ### 2. Make the agent work without a card
 
@@ -101,5 +95,50 @@ New setting `agent = flash | card`, default `flash`. It is read from `/config`, 
 
 - Agent problem: put a working agent on the card and set `agent = card`. No flashing.
 - Image problem with the camera reachable: flash the previous image the same way.
-- Camera unreachable: if it is in `recovery`, the stock vendor `upgrade.fw` on a FAT32 card is worth one try
-  (untested; it puts the vendor's software back). Otherwise flash clip and the 16 MB backup, then restore `/config`.
+- Camera unreachable: flash clip and the 16 MB backup, then restore `/config`.
+
+## Update and recovery options (for later)
+
+Not needed for the prototype: it can be opened and reflashed with the clip. This is for when cameras need
+firmware updates without that. It comes from reading the flash backup; **nothing here was tried on the
+camera** unless it says so.
+
+### What starts what
+
+1. The processor's boot ROM loads the first-stage loader from the `boot` partition.
+2. That loader starts the kernel and root filesystem directly. It starts U-Boot instead when the kernel or
+   root filesystem is damaged, or when Linux asked for recovery (`recovery` command: a marker in a register
+   that survives the reboot). It also supports holding a button, but the pin is set to -1 (off) in the `tag`
+   partition of this camera.
+3. U-Boot has SD card commands but does not use them. Its default `bootcmd` starts the `recovery` partition
+   (flash offset 0x658000).
+
+A bad `/system` is not noticed by the loader. rcS handles that one, by running `recovery`.
+
+### What the recovery system does
+
+- Mounts `/config`, loads the SD card and Wi-Fi drivers, starts `telnetd` and runs **our `/config/app.sh`**.
+  So Wi-Fi and telnet may come up. There is no SSH. Its `dev_mcu_*` tools are other builds than the main
+  system's, so our Wi-Fi commands may behave differently.
+- Its `recovery_app` looks for `upgrade.fw` on the card, unpacks it, checks `FW.md5`, and writes the
+  partitions whose version differs: boot, tag, kernel, rootfs, system, and also the chip (MCU) firmware.
+  No sign of a signature check in its messages; not confirmed in the code.
+
+### Options
+
+| Option | Opens the case | State |
+|---|---|---|
+| Over Wi-Fi: agent downloads an image, checks it, writes `system`, reads it back, reboots | no | to build; the same steps as `flash-system.sh`. Best choice for normal updates |
+| Our own image from the SD card, installed by `boot.sh` | no | to build; for a camera without network. Must check that the image is ours |
+| Vendor's `upgrade.fw` format, through recovery | no | untested; puts the vendor's software back, or takes a repacked image if there is no signature check. Leave the chip firmware out: our remote wake depends on it |
+| Boot ROM from an SD card, by shorting flash pins 5 and 6 at power-on | yes | untested; [described by Thingino](https://github.com/themactep/thingino-firmware/wiki) for this chip family. Needs a boot loader made for the T23. Works without U-Boot. Shorting the wrong pins can destroy the board |
+| Flash clip (CH341A) and the 16 MB backup | yes | the fallback for the prototype |
+
+There is one `system` partition, so a power cut while writing leaves it broken. Unattended updates need a
+way back that works by itself: recovery with our `/config/app.sh` could be that, if the test below passes.
+
+### Test before relying on recovery
+
+With the flash clip ready, USB power in, `sleep = off` and **no `upgrade.fw` on the card**, run `recovery`.
+See whether Wi-Fi and telnet come up, whether the camera leaves recovery after a plain reboot, and what
+`recovery_app` does without a file. Ask the owner first: if it does not come back, the case must be opened.
