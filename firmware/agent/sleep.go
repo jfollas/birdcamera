@@ -245,8 +245,9 @@ func (z *Sleeper) sleep(up time.Duration) {
 		}
 	}
 	z.logWake(up)
-	// If the chip loses its connection the timer may run at normal speed: a late check-in, no worse.
-	ticks := chipSeconds(z.cfg.CheckinS, armed)
+	// Not corrected for the fast clock on USB power (SLEEP.md): early check-ins are cheap, and whether
+	// solar power speeds it up too is unknown.
+	ticks := uint32(z.cfg.CheckinS)
 	if err := os.WriteFile(sleepFile, []byte(fmt.Sprintln(ticks)), 0o600); err != nil {
 		log.Printf("sleep: %v", err)
 		return
@@ -254,7 +255,7 @@ func (z *Sleeper) sleep(up time.Duration) {
 	if err := setAlarm(ticks); err != nil {
 		log.Printf("sleep: timer: %v", err) // boot.sh checks it, and falls back to a short one
 	}
-	log.Printf("sleeping; check-in in %ds (timer %d), remote wake %v", z.cfg.CheckinS, ticks, armed)
+	log.Printf("sleeping; check-in in %ds, remote wake %v", ticks, armed)
 	exit(sleepExit)
 }
 

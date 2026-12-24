@@ -129,11 +129,21 @@ Earlier the same day, with a stand-alone test server instead of the Worker (USB 
 set up the chip, slept, and was woken remotely twice, with SSH back after 10.3 s and 9.2 s and reason 23.
 The first time it went back to sleep by itself after 45 s, as nobody was watching.
 
-**The timer runs fast while the chip is connected.** Set to 360 s it woke the camera after about 148 s,
-twice, with reason 6 (an earlier 180 s became about 75 s). The keep-alive, set to 30 s, went out every
-12.6 s. Both are about 2.4 times too fast, so probably the chip's clock miscounts in its connected
-sleep. Without the connection 120 s took about 117 s. The agent now multiplies by 2.4 when the chip is connected
-(`chipSeconds`): a 600 s sleep took 605 s.
+**The timer runs fast on USB power while the chip is connected.** Set to 360 s it woke the camera after about
+148 s, twice, with reason 6 (an earlier 180 s became about 75 s). The keep-alive, set to 30 s, went out every
+12.6 s. Both are about 2.4 times too fast. Without the connection 120 s took about 117 s.
+
+**On battery it runs at normal speed**, connected or not (2026-12-23/24): a timer of 8640 s took about 8580 s,
+seven times, and a keep-alive of 72 s went out every 71-72 s. So the agent does not correct for it: hourly
+check-ins are hourly on battery and about every 25 minutes on USB power. Solar power is not tested.
+
+## Battery use (bench test, 2026-12-23/24)
+Unplugged, indoors, motion photos off, remote wake on. The voltage moves in steps of about 4 mV and can shift
+by 20 mV for reasons other than charge, so these are rough.
+- Asleep in a dark box, 16 h 45 min, 7 check-ins, no other wakes: 4151 to 4099 mV, about 3 mV an hour.
+- Facing a busy room, 2 h, 236 motion wakes of 7-8 s: 4118 to 4086 mV, about 16 mV an hour. So 25-30 wakes
+  cost as much as an hour of sleep.
+- Not measured: wakes with photos and clips, cold, solar charging, sleep without remote wake.
 
 ## Research notes on remote wake (2026-12-22, partly superseded)
 

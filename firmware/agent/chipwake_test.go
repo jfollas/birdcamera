@@ -109,10 +109,7 @@ func TestSleepSetsTheTimerAndDropsAnUnusableServer(t *testing.T) {
 		exit = func(c int) { code = c }
 		z.SetArmed(armed)
 		z.sleep(8 * time.Second)
-		want := uint32(3600)
-		if armed {
-			want = 8640 // the timer runs fast
-		}
+		want := uint32(3600) // the same either way
 		if b, _ := os.ReadFile(sleepFile); strings.TrimSpace(string(b)) != fmt.Sprint(want) {
 			t.Errorf("armed=%v: boot.sh is told %q", armed, b)
 		}

@@ -20,23 +20,14 @@ import (
 // server that has just accepted our login, and is cleared whenever that is not the case.
 
 const (
-	// While connected and asleep, the chip's timers run 2.4 times fast (measured, ../SLEEP.md).
-	chipFastNum, chipFastDen = 12, 5
-
-	chipKeepAliveS  = 30 * chipFastNum / chipFastDen // 30 s asleep, 72 s awake; the relay allows 90
+	// 72 s on battery. On USB power the sleeping chip's clock runs 2.4 times fast (../SLEEP.md), which
+	// makes it 30 s. The relay hangs up after 90.
+	chipKeepAliveS  = 72
 	wakeDialTimeout = 5 * time.Second
 	// The chip reads the handshake reply into 256 bytes and fails on anything longer. Cloudflare
 	// normally sends about 600.
 	chipReplyMax = 255
 )
-
-// chipSeconds is what to set the wake timer to for a sleep of s real seconds.
-func chipSeconds(s int, connected bool) uint32 {
-	if connected {
-		s = s * chipFastNum / chipFastDen
-	}
-	return uint32(s)
-}
 
 var (
 	setChipServer   = mcu.SetWebsocketInfo

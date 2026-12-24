@@ -68,6 +68,10 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     if (method === "POST" && m) return snap(req, env, url, m.id);
   }
   {
+    const m = match("/v1/devices/:id/battery", p);
+    if (method === "GET" && m) return battery(req, env, url, m.id);
+  }
+  {
     const m = match("/v1/devices/:id/link", p);
     if (method === "GET" && m) return deviceLinkState(req, env, m.id);
   }
@@ -479,6 +483,35 @@ async function devices(req: Request, env: Env): Promise<Response> {
        FROM devices d ORDER BY d.last_seen DESC`,
   ).all()).results;
   return json({ schemaVersion: SCHEMA_VERSION, devices: rows });
+}
+
+// range: [how far back, seconds per point]
+const BATTERY_RANGES: Record<string, [number, number]> = { day: [DAY_MS, 900], week: [7 * DAY_MS, 3600], month: [30 * DAY_MS, 14400] };
+
+/** Battery voltage over time, averaged into evenly spaced points. A spell without check-ins has none. */
+async function battery(req: Request, env: Env, url: URL, deviceId: string): Promise<Response> {
+  await accessUser(req, env);
+  const range = url.searchParams.get("range") ?? "day";
+  if (!Object.hasOwn(BATTERY_RANGES, range)) throw new HttpError(400, "bad_range");
+  const [back, step] = BATTERY_RANGES[range]; // D1 binds numbers as floats, hence the cast
+  const to = Date.now();
+  const rows = (
+    await env.DB.prepare(
+      `SELECT CAST(strftime('%s', at) AS INTEGER) / CAST(?1 AS INTEGER) AS slot, CAST(ROUND(AVG(battery_mv)) AS INTEGER) AS mv,
+              MAX(COALESCE(charging, 0)) AS charging, COUNT(*) AS n, MAX(at) AS last
+         FROM telemetry WHERE device_id = ?2 AND at >= ?3 AND battery_mv > 0 GROUP BY slot ORDER BY slot`,
+    )
+      .bind(step, deviceId, new Date(to - back).toISOString())
+      .all<{ slot: number; mv: number; charging: number; n: number; last: string }>()
+  ).results;
+  return json({
+    schemaVersion: SCHEMA_VERSION,
+    range,
+    from: to - back,
+    to,
+    stepS: step,
+    points: rows.map((r) => ({ at: Date.parse(r.last), mv: r.mv, charging: r.charging === 1, checkIns: r.n })),
+  });
 }
 
 async function postLabel(req: Request, env: Env, id: string): Promise<Response> {

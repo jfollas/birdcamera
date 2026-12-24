@@ -143,6 +143,24 @@ export const APP_HTML = `<!DOCTYPE html>
   .nobody img { width: 150px; height: auto; }
 
   section.recent { margin-top: 40px; }
+  .batt { margin-top: 16px; padding: 24px; background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; }
+  .batt .now { font: 600 22px/28px var(--serif); } .batt .now + p { color: var(--ink-2); }
+  .plot { position: relative; height: 220px; margin-top: 16px; transition: opacity var(--fast); touch-action: pan-y; }
+  .plot.busy { opacity: .5; }
+  .plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .plot text { font: 500 11px/1 var(--mono); fill: var(--ink-2); }
+  .plot .grid0 { stroke: var(--container); } .plot .hair { stroke: var(--outline); }
+  .plot .power { fill: #fdecd2; }
+  .plot .volt { fill: none; stroke: var(--success); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .plot .pt { fill: var(--success); stroke: var(--sheet); stroke-width: 2; }
+  .tip { position: absolute; top: 0; padding: 8px 12px; border-radius: 8px; background: var(--sheet); border: 1px solid var(--line); box-shadow: 0 2px 8px rgba(19,30,25,.12); pointer-events: none; white-space: nowrap; }
+  .tip b { display: block; font: 700 15px/20px var(--sans); } .tip span { display: block; color: var(--ink-2); }
+  .battkey { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
+  .battkey i { width: 14px; height: 14px; border-radius: 3px; background: #fdecd2; border: 1px solid var(--line); }
+  .batt details { margin-top: 12px; } .batt summary { cursor: pointer; color: var(--primary); font-weight: 700; }
+  .batt .rows { max-height: 260px; overflow: auto; margin-top: 8px; }
+  .batt table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .batt th, .batt td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--container); }
   .h-lg { font: 600 28px/34px var(--serif); letter-spacing: -.25px; }
   .chip {
     flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 16px; border-radius: 999px;
@@ -242,7 +260,7 @@ export const APP_HTML = `<!DOCTYPE html>
     .controls { flex-wrap: wrap; gap: 8px; } .controls .watch { flex: 1; }
     .controls .hint { order: 3; flex: 0 0 100%; text-align: center; }
     .controls .snap { width: 44px; height: 44px; padding: 0; } .controls .snap span { display: none; }
-    section.recent { margin-top: 24px; } .strip { margin-top: 8px; }
+    section.recent { margin-top: 24px; } .strip { margin-top: 8px; } .batt { padding: 16px; }
     .today { margin-top: 24px; padding: 16px; background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; }
     .scroll { flex-wrap: nowrap; overflow-x: auto; margin: 16px -16px 0; padding: 2px 16px 6px; scrollbar-width: none; }
     .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 16px; }
@@ -342,6 +360,15 @@ export const APP_HTML = `<!DOCTYPE html>
       <a class="phone more label" href="#gallery">See all</a>
     </div>
     <div class="strip" id="strip"><span class="empty">Loading…</span></div>
+  </section>
+
+  <section class="recent" aria-labelledby="hBatt">
+    <div class="row between wraps"><h2 class="h-lg" id="hBatt">Battery</h2><div class="seg" id="battRange" role="group" aria-label="Time shown"></div></div>
+    <div class="batt">
+      <div class="row between wraps"><div><div class="now" id="battNow">–</div><p id="battNote"></p></div><span class="battkey" id="battKey" hidden><i></i>Charging</span></div>
+      <div class="plot" id="plot" role="group" tabindex="0" aria-label="Battery voltage over time. Use the left and right arrow keys to read it."></div>
+      <details id="battTable"><summary>Show the numbers</summary><div class="rows" tabindex="0" role="group" aria-label="Battery readings"></div></details>
+    </div>
   </section>
 
   <section class="today row between phone">
@@ -505,15 +532,22 @@ export const APP_HTML = `<!DOCTYPE html>
 
   // ---- status -------------------------------------------------------------
   function setConn(on, text) { $("connDot").className = "dot" + (on ? " on" : ""); $("connText").textContent = text; }
+  // Seen: over its link, or by a check-in. After a short wake there is only the check-in.
+  var seenAt = 0;
+  function saw(ms) {
+    if (ms > seenAt) seenAt = ms;
+    if (seenAt) { $("seenPill").hidden = false; $("seenText").textContent = "seen " + fmtAgo(Date.now() - seenAt); }
+  }
   function loadStatus() {
     getJson("/v1/devices/" + DEV + "/link").then(function (s) {
       setConn(s.connected, s.connected ? "awake · linked" : "asleep");
-      if (s.lastSeenMs) { $("seenPill").hidden = false; $("seenText").textContent = "seen " + fmtAgo(Date.now() - s.lastSeenMs); }
+      saw(s.lastSeenMs || 0);
     }).catch(function () { setConn(false, "status unavailable"); });
 
     getJson("/v1/devices").then(function (d) {
       var dev = d.devices.filter(function (x) { return x.device_id === DEVICE; })[0];
       if (!dev) return;
+      saw(Date.parse(dev.last_seen) || 0);
       if (dev.battery_mv != null) {
         $("battPill").hidden = false;
         $("battText").textContent = (dev.battery_mv / 1000).toFixed(2) + " V";
@@ -1312,6 +1346,129 @@ export const APP_HTML = `<!DOCTYPE html>
     }).catch(function () { toast("That visit is no longer there."); });
   }
 
+  // ---- battery history ----------------------------------------------------
+  var batt = null, battWant = "day", battPick = null, battTry = 0;
+  function volts(mv, n) { return (mv / 1000).toFixed(n || 2) + " V"; }
+  function battWhen(ms, full) {
+    var d = new Date(ms), t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (!full && batt.range === "day") return d.toLocaleTimeString([], { hour: "numeric" });
+    var day = d.toLocaleDateString([], { month: "short", day: "numeric" });
+    return full ? day + ", " + t : day;
+  }
+  function svg(tag, attrs, text) {
+    var e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function loadBattery() {
+    if ($("viewLive").hidden || document.hidden) return;
+    var mine = ++battTry;
+    $("plot").classList.add("busy");
+    getJson("/v1/devices/" + DEV + "/battery?range=" + battWant).then(function (d) {
+      if (mine !== battTry) return;
+      batt = d; battPick = null; drawBattery();
+    }).catch(function () { if (mine === battTry && !batt) $("battNote").textContent = "The battery history could not be loaded."; })
+      .then(function () { if (mine === battTry) $("plot").classList.remove("busy"); });
+  }
+  // Midnights, or every 6 hours for one day, in local time.
+  function battTicks(wide) {
+    var out = [], d = new Date(batt.from), day = batt.range === "day", skip = batt.range === "month" ? (wide ? 5 : 10) : wide ? 1 : 2;
+    d.setMinutes(0, 0, 0);
+    if (day) { d.setHours(Math.floor(d.getHours() / 6) * 6); } else d.setHours(0);
+    while (+d <= batt.to) {
+      if (+d >= batt.from) out.push(+d);
+      if (day) d.setHours(d.getHours() + 6); else d.setDate(d.getDate() + skip);
+    }
+    return out;
+  }
+  function drawBattery() {
+    chips($("battRange"), [["day", "Day"], ["week", "Week"], ["month", "Month"]], battWant, function (r) { battWant = r; drawBattRange(); loadBattery(); }, "");
+    var box = $("plot"), ps = batt.points, W = box.clientWidth, H = box.clientHeight;
+    box.textContent = "";
+    $("battKey").hidden = !ps.some(function (p) { return p.charging; });
+    $("battTable").hidden = !ps.length; box.hidden = !ps.length;
+    if (!ps.length) { $("battNow").textContent = "No readings"; $("battNote").textContent = "The camera has not checked in during this time."; return; }
+    if (!W) return;
+    var end = ps[ps.length - 1], first = ps[0], diff = Math.round((end.mv - first.mv) / 10) * 10;
+    $("battNow").textContent = volts(end.mv);
+    $("battNote").textContent = (!diff ? "About the same as " : (diff > 0 ? "Up " : "Down ") + volts(Math.abs(diff)) + " since ") + battWhen(first.at, true);
+    // At least 0.2 V tall, so that small wobbles look small.
+    var lo = Infinity, hi = -Infinity;
+    ps.forEach(function (p) { lo = Math.min(lo, p.mv); hi = Math.max(hi, p.mv); });
+    lo = Math.floor(lo / 50) * 50; hi = Math.ceil(hi / 50) * 50;
+    while (hi - lo < 200) { lo -= 50; if (hi - lo < 200 && hi < 4200) hi += 50; }
+    var step = hi - lo > 600 ? 200 : hi - lo > 300 ? 100 : 50, L = 52, R = 8, T = 10, B = 26;
+    lo = Math.floor(lo / step) * step;
+    var x = function (t) { return L + (t - batt.from) / (batt.to - batt.from) * (W - L - R); };
+    var y = function (mv) { return T + (hi - mv) / (hi - lo) * (H - T - B); };
+    var s = svg("svg", { "aria-hidden": "true" }), half = batt.stepS * 500;
+    ps.forEach(function (p, i) { // neighbors join into one band
+      if (!p.charging || (i && ps[i - 1].charging && joined(i))) return;
+      var j = i; while (j + 1 < ps.length && ps[j + 1].charging && joined(j + 1)) j++;
+      var a = Math.max(x(p.at - half), L), b = Math.min(x(ps[j].at + half), W - R);
+      s.append(svg("rect", { "class": "power", x: a, y: T, width: Math.max(b - a, 2), height: H - T - B }));
+    });
+    function joined(i) { return ps[i].at - ps[i - 1].at < Math.max(6 * 3600000, batt.stepS * 2500); } // longer: the camera was out of touch
+    for (var v = lo; v <= hi; v += step) {
+      s.append(svg("line", { "class": "grid0", x1: L, x2: W - R, y1: y(v), y2: y(v) }), svg("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, volts(v)));
+    }
+    battTicks(W > 560).forEach(function (t) {
+      if (x(t) > L + 14 && x(t) < W - R - 14) s.append(svg("text", { x: x(t), y: H - 6, "text-anchor": "middle" }, battWhen(t)));
+    });
+    var path = "";
+    ps.forEach(function (p, i) { path += (i && joined(i) ? "L" : "M") + x(p.at).toFixed(1) + " " + y(p.mv).toFixed(1); });
+    s.append(svg("path", { "class": "volt", d: path }));
+    ps.forEach(function (p, i) { // a reading with no neighbors has no line
+      if (i === ps.length - 1 || ((!i || !joined(i)) && !joined(i + 1))) s.append(svg("circle", { "class": "pt", cx: x(p.at), cy: y(p.mv), r: 5 }));
+    });
+    var hair = svg("line", { "class": "hair", y1: T, y2: H - B }), dot = svg("circle", { "class": "pt", r: 5 }), tip = el("div", "tip");
+    s.append(hair, dot); box.append(s, tip); tip.setAttribute("role", "status");
+    batt.show = function (i) {
+      battPick = i; var on = i != null;
+      hair.style.display = dot.style.display = on ? "" : "none"; tip.hidden = !on;
+      if (!on) return;
+      var p = ps[i], px = x(p.at);
+      hair.setAttribute("x1", px); hair.setAttribute("x2", px); dot.setAttribute("cx", px); dot.setAttribute("cy", y(p.mv));
+      tip.textContent = ""; tip.append(el("b", "", volts(p.mv, 3)), el("span", "", battWhen(p.at, true)), el("span", "", plural(p.checkIns, "check-in") + (p.charging ? " · charging" : "")));
+      tip.style.left = Math.min(Math.max(px + (px > W / 2 ? -tip.offsetWidth - 12 : 12), 0), W - tip.offsetWidth) + "px";
+    };
+    batt.near = function (px) {
+      var best = 0; ps.forEach(function (p, i) { if (Math.abs(x(p.at) - px) < Math.abs(x(ps[best].at) - px)) best = i; }); return best;
+    };
+    batt.show(battPick != null && battPick < ps.length ? battPick : null);
+    if ($("battTable").open) drawBattTable();
+  }
+  function drawBattRange() {
+    $("battRange").querySelectorAll("button").forEach(function (b, i) { b.setAttribute("aria-pressed", String(["day", "week", "month"][i] === battWant)); });
+  }
+  function drawBattTable() {
+    var t = el("table"), head = el("tr"), body = el("tbody");
+    ["Time", "Battery", "Check-ins"].forEach(function (h) { var c = el("th", "", h); c.scope = "col"; head.append(c); });
+    batt.points.slice().reverse().forEach(function (p) {
+      body.append(el("tr", "", el("td", "", battWhen(p.at, true)), el("td", "", volts(p.mv, 3) + (p.charging ? ", charging" : "")), el("td", "", String(p.checkIns))));
+    });
+    t.append(el("thead", "", head), body);
+    var box = $("battTable").querySelector(".rows"); box.textContent = ""; box.append(t);
+  }
+  $("battTable").addEventListener("toggle", function () { if (this.open && batt) drawBattTable(); });
+  ["pointermove", "pointerdown"].forEach(function (n) {
+    $("plot").addEventListener(n, function (e) { if (batt && batt.show) batt.show(batt.near(e.clientX - this.getBoundingClientRect().left)); });
+  });
+  $("plot").addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse" && batt && batt.show) batt.show(null); });
+  $("plot").addEventListener("blur", function () { if (batt && batt.show) batt.show(null); });
+  $("plot").addEventListener("keydown", function (e) {
+    if (!batt || !batt.show || !batt.points.length) return;
+    var last = batt.points.length - 1, i = battPick;
+    if (e.key === "ArrowLeft") i = i == null ? last : Math.max(i - 1, 0);
+    else if (e.key === "ArrowRight") i = i == null ? last : Math.min(i + 1, last);
+    else return;
+    e.preventDefault(); batt.show(i);
+  });
+  addEventListener("resize", function () { if (batt && !$("viewLive").hidden) drawBattery(); });
+  setInterval(function () { if (battPick == null) loadBattery(); }, 60000);
+  document.addEventListener("visibilitychange", function () { if (battPick == null) loadBattery(); });
+
   // ---- views and boot -----------------------------------------------------
   function refresh(keepGrid) { loadSummary(); loadRecent(); if (!keepGrid && !$("viewGallery").hidden) loadGallery(false); }
   function route() {
@@ -1329,7 +1486,7 @@ export const APP_HTML = `<!DOCTYPE html>
     });
     document.title = { Live: "Feeder Live", Gallery: "Photos & Clips", Settings: "Settings" }[view] + " · PerchCam";
     scrollTo(0, 0);
-    refresh(); loadSettings(); if (view === "Settings") loadAlerts();
+    refresh(); loadSettings(); loadBattery(); if (view === "Settings") loadAlerts();
   }
   $("deviceName").textContent = DEVICE;
   function tickClock() { $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
