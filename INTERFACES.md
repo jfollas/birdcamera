@@ -159,7 +159,7 @@ Base path `/v1`. All responses JSON. Auth in §5.
 | `GET` | `/v1/live/watch?device=` | WebSocket upgrade: live video and sound (§6a) |
 | `GET` | `/v1/live/frame?device=` | the latest JPEG, for browsers that cannot decode the video |
 | `POST`| `/v1/devices/{deviceId}/snap` | save a kept photo: the `image/jpeg` body (up to 2 MB, cut from the video by the client), or without one the latest JPEG; then 409 `no_live_frame` if older than 10 s |
-| `POST`| `/v1/devices/{deviceId}/sound` | `{"sound":"chirp"\|"chime"\|"scare","volume":"quiet"\|"medium"\|"loud"}`: play it on the camera's speaker. Answers when it is over; 409 `asleep` or `busy`, 502 `failed` or `unknown`, 504 `no_answer` |
+| `POST`| `/v1/devices/{deviceId}/sound` | `{"sound":"chirp"\|"chime"\|"scare"\|"hawk"\|"whinny"\|"trill","volume":"quiet"\|"medium"\|"loud"}`: play it on the camera's speaker. Answers when it is over; 409 `asleep` or `busy`, 502 `failed` or `unknown`, 504 `no_answer` |
 | `GET` | `/v1/devices/{deviceId}/link` | link status: connected now, last seen, queued wakes, `wakeable` (chip connected) |
 
 Pagination is **cursor-based** on `eventId` (ULID). `limit` default 50, max 200.
@@ -187,7 +187,7 @@ chip is connected, it is told to power the camera on at once.
   - `{"t":"played","id":"<uuid>","error":""}` after a `play`; the error is `busy`, `unknown` or `failed`
 - **Cloud → device:**
   - `{"t":"play","id":"<uuid>","sound":"<str>","volume":"<str>"}` — play a sound now. Never queued. The camera
-    makes the sounds itself (`agent/speaker`)
+    has the sounds itself (`agent/speaker`)
   - `{"t":"wake","id":"<uuid>","reason":"<str>","untilMs":N}` — stay awake ~`untilMs` and upload now
   - `{"t":"pong"}`
 - **Client → cloud** (`POST /v1/devices/{deviceId}/wake`, Access). Body (all optional):

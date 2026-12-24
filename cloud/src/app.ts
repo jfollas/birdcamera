@@ -125,7 +125,7 @@ export const APP_HTML = `<!DOCTYPE html>
 
   .noises { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding-top: 16px; border-top: 1px solid rgba(160,209,187,.3); }
   .noises .hint { flex: 1 1 100%; }
-  .noises .btn.snap { min-height: 44px; }
+  .noises .row { flex-wrap: wrap; } .noises .btn.snap { min-height: 44px; }
   .stage .seg { background: transparent; border-color: rgba(160,209,187,.4); }
   .stage .seg > * { color: var(--stage-muted); } .stage .seg > :hover { color: var(--on-stage); }
   .stage .seg > [aria-pressed="true"] { background: var(--on-stage); color: var(--stage); }
@@ -266,7 +266,7 @@ export const APP_HTML = `<!DOCTYPE html>
     .display { font-size: 28px; line-height: 34px; letter-spacing: -.25px; }
     .h-lg { font-size: 22px; line-height: 28px; }
     .controls { justify-content: center; } .controls .hint { text-align: center; }
-    .controls .watch { flex: 1 0 auto; } .noises { gap: 12px; } .noises .row, .noises .seg { flex: 1 1 100%; } .noises .row > *, .noises .seg > * { flex: 1; justify-content: center; padding-left: 8px; padding-right: 8px; }
+    .controls .watch { flex: 1 0 auto; } .noises { gap: 12px; } .noises .row, .noises .seg { flex: 1 1 100%; } .noises .row { display: grid; grid-template-columns: repeat(3, 1fr); } .noises .seg > * { flex: 1; } .noises .row > *, .noises .seg > * { justify-content: center; padding-left: 8px; padding-right: 8px; }
     .controls .snap { width: 44px; height: 44px; padding: 0; } .controls .snap span { display: none; }
     section.recent { margin-top: 24px; } .strip { margin-top: 8px; } .batt { padding: 16px; }
     .today { margin-top: 24px; padding: 16px; background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; }
@@ -347,7 +347,7 @@ export const APP_HTML = `<!DOCTYPE html>
       <div class="noises" id="noises" role="group" aria-label="Play a sound at the feeder" hidden>
         <div class="row" id="noiseList"></div>
         <div class="seg" id="noiseVol" role="group" aria-label="Volume"></div>
-        <span class="hint">Plays at the feeder. It may scare birds away, and clips will record it.</span>
+        <span class="hint">Plays at the feeder. It may scare birds away, and clips will record it. Owls get used to calls: play a few, and stop if one answers.</span>
       </div>
     </section>
 
@@ -850,7 +850,7 @@ export const APP_HTML = `<!DOCTYPE html>
   function openNoises(on) { $("noises").hidden = !on; $("noiseBtn").setAttribute("aria-expanded", String(on)); drawNoises(); }
   function drawNoises() {
     var list = $("noiseList");
-    if (!list.children.length) [["chirp", "Chirp"], ["chime", "Chime"], ["scare", "Scare off"]].forEach(function (n) {
+    if (!list.children.length) [["chirp", "Chirp"], ["chime", "Chime"], ["scare", "Scare off"], ["hawk", "Hawk"], ["whinny", "Owl whinny"], ["trill", "Owl trill"]].forEach(function (n) {
       var b = el("button", "btn snap", n[1]); b.dataset.k = n[0]; b.onclick = function () { playNoise(n[0]); }; list.append(b);
     });
     // Not "disabled" while one plays: that would take the keyboard focus away.

@@ -149,8 +149,8 @@ Not measured: the bitrate with much motion, whether the Wi-Fi keeps up with it, 
 - `agent/cmd/clipdump` writes any part of the buffer to stdout, for checks by hand.
 
 ## Speaker
-`agent/speaker` plays a chirp, a chime or a harsh noise when the app asks (INTERFACES §6a). The sounds are made in
-code; there are no sound files.
+`agent/speaker` plays a sound when the app asks (INTERFACES §6a). A chirp, a chime and a harsh noise are made in
+code. The hawk and owl calls are recordings, built into the program (`agent/speaker/calls`).
 - The speaker is `/dev/dsp` opened for writing; it works while the microphone records. The calls come from
   `libimp.so`.
 - Its amplifier has its own power pin, GPIO 63 (`SPEAK_POWER_GPIO_PIN` in `sdkencode`), high = on. The driver does

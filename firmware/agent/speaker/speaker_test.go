@@ -1,6 +1,7 @@
 package speaker
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,7 +20,7 @@ func TestSounds(t *testing.T) {
 			if top != peak {
 				t.Errorf("%s %s peaks at %d, want %d", name, vol, top, peak)
 			}
-			if d := time.Duration(len(x)) * time.Second / Rate; d < time.Second || d > 3*time.Second {
+			if d := time.Duration(len(x)) * time.Second / Rate; d < time.Second || d > 5*time.Second {
 				t.Errorf("%s lasts %v", name, d)
 			}
 			if a, b := x[0], x[len(x)-1]; a != 0 || max(b, -b) > 40 {
@@ -29,6 +30,21 @@ func TestSounds(t *testing.T) {
 	}
 	if Make("siren", "quiet") != nil || Make("chirp", "11") != nil || Make("", "") != nil {
 		t.Error("made an unknown sound")
+	}
+}
+
+func TestCalls(t *testing.T) {
+	files, _ := calls.ReadDir("calls")
+	if len(files) != 3 {
+		t.Errorf("%d calls", len(files))
+	}
+	for _, f := range files {
+		b, _ := calls.ReadFile("calls/" + f.Name())
+		// The format chunk and the start of the data chunk.
+		want := "WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data"
+		if string(b[8:40]) != want || int(binary.LittleEndian.Uint32(b[40:])) != len(b)-wavHead {
+			t.Errorf("%s is not in the form that call reads", f.Name())
+		}
 	}
 }
 

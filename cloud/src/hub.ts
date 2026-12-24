@@ -25,7 +25,7 @@ const QUEUE_PREFIX = "q:";
 const MAX_QUEUE = 20;
 const QUEUE_TTL_MS = 10 * 60 * 1000; // deliver a queued wake within 10 minutes or drop it
 
-const SOUND_WAIT_MS = 8_000; // the camera answers when the sound is over, in 3 s at most
+const SOUND_WAIT_MS = 10_000; // the camera answers when the sound is over, in 5 s at most
 
 const CHIP = "chip"; // socket tag
 const CHIP_AUTH_MS = 15_000; // a chip socket that has not logged in by then is dropped

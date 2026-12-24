@@ -1,13 +1,39 @@
 package speaker
 
-import "math"
+import (
+	"embed"
+	"encoding/binary"
+	"math"
+)
 
 // Volumes: the highest sample. Quiet was tried indoors and is right for a room; full scale is 32767.
 var Volumes = map[string]int{"quiet": 2500, "medium": 8000, "loud": 20000}
 
-// Sounds are made here rather than stored. Like the microphone's, they are worked out in whole numbers,
-// because the camera has no floating point.
-var Sounds = map[string]func() []int32{"chirp": chirp, "chime": chime, "scare": scare}
+// Sounds are recorded bird calls, or made here. Those are worked out in whole numbers, like the
+// microphone's, because the camera has no floating point.
+var Sounds = map[string]func() []int32{
+	"chirp": chirp, "chime": chime, "scare": scare,
+	"hawk": call("hawk"), "whinny": call("whinny"), "trill": call("trill"),
+}
+
+//go:embed calls/*.wav
+var calls embed.FS
+
+const wavHead = 44 // the files are all 16 kHz mono 16-bit with the shortest header; TestCalls checks
+
+func call(name string) func() []int32 {
+	return func() []int32 {
+		b, err := calls.ReadFile("calls/" + name + ".wav")
+		if err != nil {
+			panic(err) // built in, so the tests would have found it
+		}
+		x := make([]int32, (len(b)-wavHead)/2)
+		for i := range x {
+			x[i] = int32(int16(binary.LittleEndian.Uint16(b[wavHead+2*i:])))
+		}
+		return x
+	}
+}
 
 // Make returns a sound at a volume, or nil if there is no such sound or volume.
 func Make(sound, volume string) []int16 {

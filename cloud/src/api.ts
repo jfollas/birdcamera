@@ -128,7 +128,7 @@ async function sound(req: Request, env: Env, deviceId: string): Promise<Response
   await accessUser(req, env);
   if (!/^[\w-]{1,64}$/.test(deviceId)) throw new HttpError(400, "bad_device");
   const b = (await req.json().catch(() => null)) as { sound?: unknown; volume?: unknown } | null;
-  if (!["chirp", "chime", "scare"].includes(b?.sound as string) || !["quiet", "medium", "loud"].includes(b?.volume as string)) {
+  if (!["chirp", "chime", "scare", "hawk", "whinny", "trill"].includes(b?.sound as string) || !["quiet", "medium", "loud"].includes(b?.volume as string)) {
     throw new HttpError(400, "bad_sound");
   }
   const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
