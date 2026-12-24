@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"birdcam-agent/speaker"
 	"birdcam-agent/ws"
 )
 
@@ -28,6 +29,8 @@ type linkMsg struct {
 	ID      string `json:"id"`
 	Reason  string `json:"reason"`
 	UntilMs int64  `json:"untilMs"`
+	Sound   string `json:"sound"`
+	Volume  string `json:"volume"`
 }
 
 // waker is what a wake command acts on (the Sleeper in production; a fake in tests).
@@ -105,8 +108,32 @@ func linkOnce(cfg *Config, sleeper *Sleeper, spool *Spool, live liveWaker, logf 
 			cfg.app.Kick()
 			continue
 		}
+		if m.T == "play" {
+			go func() { conn.WriteText(playSound(m, sleeper, speaker.Play, logf)) }() // keep reading meanwhile
+			continue
+		}
 		handleLink(m, sleeper, live, spool, logf)
 	}
+}
+
+// playSound plays what the app asked for and returns the answer for the cloud.
+func playSound(m linkMsg, w waker, play func([]int16) error, logf func(string, ...any)) []byte {
+	why := ""
+	if x := speaker.Make(m.Sound, m.Volume); x == nil {
+		why = "unknown"
+	} else {
+		w.HoldAwake(10 * time.Second)
+		if err := play(x); err == speaker.ErrBusy {
+			why = "busy"
+		} else if err != nil {
+			why = "failed"
+			logf("link: %v", err)
+		} else {
+			logf("link: played %s, %s", m.Sound, m.Volume)
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"t": "played", "id": m.ID, "error": why})
+	return b
 }
 
 func handleLink(m linkMsg, w waker, live liveWaker, spool *Spool, logf func(string, ...any)) {

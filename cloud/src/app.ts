@@ -115,12 +115,20 @@ export const APP_HTML = `<!DOCTYPE html>
   .stale { position: absolute; right: 18px; bottom: 18px; padding: 4px 12px; border-radius: 999px; background: rgba(23,43,36,.88); border: 1px solid rgba(160,209,187,.4); }
   .stage .stale { color: var(--on-stage); }
   .finder > [hidden] { display: none; }
-  .controls { gap: 16px; } .controls .hint { flex: 1; }
+  .controls { flex-wrap: wrap; gap: 8px; } .controls .watch { margin-right: auto; } .controls .btn { white-space: nowrap; }
+  .controls .hint { order: 3; flex: 0 0 100%; }
   .watch { min-height: 44px; padding: 8px 24px; border-color: transparent; background: var(--success); color: #fff; }
   .watch:hover:not(:disabled) { background: var(--primary-container); }
   .snap { background: var(--primary-container); color: var(--on-stage); border-color: rgba(160,209,187,.4); font-size: 12px; }
   .snap:hover:not(:disabled) { background: var(--primary); }
   .btn.snap[aria-pressed="true"], .btn.snap[aria-pressed="true"]:hover { background: var(--on-stage); color: var(--stage); }
+
+  .noises { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding-top: 16px; border-top: 1px solid rgba(160,209,187,.3); }
+  .noises .hint { flex: 1 1 100%; }
+  .noises .btn.snap { min-height: 44px; }
+  .stage .seg { background: transparent; border-color: rgba(160,209,187,.4); }
+  .stage .seg > * { color: var(--stage-muted); } .stage .seg > :hover { color: var(--on-stage); }
+  .stage .seg > [aria-pressed="true"] { background: var(--on-stage); color: var(--stage); }
 
   .journal { display: flex; flex-direction: column; min-width: 0; }
   .tab { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 5px 16px; margin-bottom: -1px; position: relative; background: var(--sheet); border: 1px solid var(--line); border-bottom: 0; border-radius: 12px 12px 0 0; color: var(--secondary); }
@@ -257,14 +265,15 @@ export const APP_HTML = `<!DOCTYPE html>
     main.wrap { padding-top: 16px; }
     .display { font-size: 28px; line-height: 34px; letter-spacing: -.25px; }
     .h-lg { font-size: 22px; line-height: 28px; }
-    .controls { flex-wrap: wrap; gap: 8px; } .controls .watch { flex: 1; }
-    .controls .hint { order: 3; flex: 0 0 100%; text-align: center; }
+    .controls { justify-content: center; } .controls .hint { text-align: center; }
+    .controls .watch { flex: 1 0 auto; } .noises { gap: 12px; } .noises .row, .noises .seg { flex: 1 1 100%; } .noises .row > *, .noises .seg > * { flex: 1; justify-content: center; padding-left: 8px; padding-right: 8px; }
     .controls .snap { width: 44px; height: 44px; padding: 0; } .controls .snap span { display: none; }
     section.recent { margin-top: 24px; } .strip { margin-top: 8px; } .batt { padding: 16px; }
     .today { margin-top: 24px; padding: 16px; background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; }
     .scroll { flex-wrap: nowrap; overflow-x: auto; margin: 16px -16px 0; padding: 2px 16px 6px; scrollbar-width: none; }
     .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 16px; }
   }
+  @media (max-width: 379px) { .controls .watch { flex-basis: 100%; } }
   @media (max-width: 350px) { .emblem { display: none; } .bar { gap: 4px; } nav.seg > * { padding: 4px 7px; } }
   @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 </style>
@@ -281,6 +290,7 @@ export const APP_HTML = `<!DOCTYPE html>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect fill="currentColor" x="6" y="6" width="12" height="12" rx="1.500"/></symbol>
   <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.500 9a4.500 4.500 0 0 1 0 6M19 6a9 9 0 0 1 0 12"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9.500l5 5M22 9.500l-5 5"/></symbol>
+  <symbol id="i-horn" viewBox="0 0 24 24"><path d="M3 10v4l11 4V6zM14 9.500a3 3 0 0 1 0 5M6 15v3a2 2 0 0 0 4 0v-1.500M19 8.500l2.500-1.500M19.500 12H22M19 15.500l2.500 1.500"/></symbol>
   <symbol id="i-photo" viewBox="0 0 24 24"><path d="M14.500 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.500"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10.500l6-3.500v10l-6-3.500"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"/></symbol>
@@ -332,6 +342,12 @@ export const APP_HTML = `<!DOCTYPE html>
         <button class="btn snap" id="hdBtn" aria-pressed="false" aria-label="High definition" title="Sharper picture, uses more battery" hidden>HD</button>
         <button class="btn snap" id="soundBtn" aria-pressed="false" aria-label="Sound" hidden><svg class="icon" aria-hidden="true"><use id="soundIcon" href="#i-mute"/></svg><span id="soundLabel">Sound off</span></button>
         <button class="btn snap" id="snapBtn" aria-label="Snap photo" title="Start watching first" disabled><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg><span>Snap photo</span></button>
+        <button class="btn snap" id="noiseBtn" aria-label="Play a sound" aria-expanded="false" aria-controls="noises" title="Start watching first" disabled><svg class="icon" aria-hidden="true"><use href="#i-horn"/></svg><span>Play sound</span></button>
+      </div>
+      <div class="noises" id="noises" role="group" aria-label="Play a sound at the feeder" hidden>
+        <div class="row" id="noiseList"></div>
+        <div class="seg" id="noiseVol" role="group" aria-label="Volume"></div>
+        <span class="hint">Plays at the feeder. It may scare birds away, and clips will record it.</span>
       </div>
     </section>
 
@@ -570,10 +586,13 @@ export const APP_HTML = `<!DOCTYPE html>
   // ---- live frames --------------------------------------------------------
   var watching = false, live = false, frameUrl = null, frameTimer = null, rewakeTimer = null, limitTimer = null;
   function setLive(on) {
+    var changed = live !== on;
     live = on;
     $("liveTag").hidden = !on;
     $("snapBtn").disabled = !on || snapping;
-    $("snapBtn").title = on ? "" : "Start watching first";
+    $("snapBtn").title = $("noiseBtn").title = on ? "" : "Start watching first";
+    $("noiseBtn").disabled = !on;
+    if (changed) drawNoises(); // not at every picture: a click could fall in between
   }
   function showOverlay(head, body) {
     $("overlay").hidden = false; $("ovTitle").textContent = head; $("ovBody").textContent = body;
@@ -789,7 +808,7 @@ export const APP_HTML = `<!DOCTYPE html>
     $("watchIcon").setAttribute("href", on ? "#i-stop" : "#i-play");
     $("watchHint").textContent = on ? "Watching · the camera stays awake" : "Watching keeps the camera awake";
     clearInterval(frameTimer); clearInterval(rewakeTimer); clearTimeout(limitTimer);
-    player.stop();
+    player.stop(); openNoises(false);
     if (!on) return showOverlay("Paused", "Press Watch to wake the camera again.");
     showOverlay("Waking the camera…", "The first picture takes a few seconds.");
     player.start();
@@ -824,6 +843,35 @@ export const APP_HTML = `<!DOCTYPE html>
       toast(e.message === "no_live_frame" ? "No live picture to save right now" : "The photo could not be saved");
     }).then(function () { snapping = false; $("snapBtn").disabled = !live; });
   });
+
+  // ---- sounds at the feeder ------------------------------------------------
+  var noise = null, noiseVol = "quiet"; // noise: the one playing
+  try { if (/^(medium|loud)$/.test(localStorage.getItem("noiseVol"))) noiseVol = localStorage.getItem("noiseVol"); } catch (e) { /* private window */ }
+  function openNoises(on) { $("noises").hidden = !on; $("noiseBtn").setAttribute("aria-expanded", String(on)); drawNoises(); }
+  function drawNoises() {
+    var list = $("noiseList");
+    if (!list.children.length) [["chirp", "Chirp"], ["chime", "Chime"], ["scare", "Scare off"]].forEach(function (n) {
+      var b = el("button", "btn snap", n[1]); b.dataset.k = n[0]; b.onclick = function () { playNoise(n[0]); }; list.append(b);
+    });
+    // Not "disabled" while one plays: that would take the keyboard focus away.
+    for (var i = 0; i < list.children.length; i++) {
+      var b = list.children[i];
+      b.disabled = !live; b.setAttribute("aria-disabled", String(!!noise)); b.style.opacity = noise && noise !== b.dataset.k ? .5 : "";
+    }
+    chips($("noiseVol"), [["quiet", "Quiet"], ["medium", "Medium"], ["loud", "Loud"]], noiseVol, function (v) {
+      noiseVol = v; drawNoises();
+      try { localStorage.setItem("noiseVol", v); } catch (e) { /* private window */ }
+    }, "");
+  }
+  function playNoise(k) {
+    if (noise || !live) return;
+    noise = k; drawNoises(); toast("Playing at the feeder…");
+    send("POST", "/v1/devices/" + DEV + "/sound", { sound: k, volume: noiseVol }).then(function () { toast("Played at the feeder"); }, function (e) {
+      toast({ asleep: "The camera is asleep, so nothing was played", busy: "Another sound is still playing",
+        no_answer: "The camera did not answer. It may not have played." }[e.message] || "The sound could not be played");
+    }).then(function () { noise = null; drawNoises(); });
+  }
+  $("noiseBtn").addEventListener("click", function () { openNoises($("noises").hidden); });
 
   // ---- live view: today and recent visits ----------------------------------
   var shareDays = 0; // 0: sharing is off

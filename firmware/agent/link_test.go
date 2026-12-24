@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
+
+	"birdcam-agent/speaker"
 )
 
 type fakeWaker struct{ held time.Duration }
@@ -53,6 +57,31 @@ func TestWsURL(t *testing.T) {
 	for in, want := range cases {
 		if got := wsURL(in); got != want {
 			t.Errorf("wsURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPlaySound(t *testing.T) {
+	for _, c := range []struct {
+		sound, volume string
+		err           error
+		want          string
+	}{
+		{"chirp", "quiet", nil, ""},
+		{"chirp", "quiet", speaker.ErrBusy, "busy"},
+		{"scare", "loud", errors.New("no such device"), "failed"},
+		{"siren", "loud", nil, "unknown"},
+		{"chime", "", nil, "unknown"},
+	} {
+		w, played := &fakeWaker{}, 0
+		b := playSound(linkMsg{T: "play", ID: "x1", Sound: c.sound, Volume: c.volume}, w,
+			func(x []int16) error { played = len(x); return c.err }, func(string, ...any) {})
+		var got struct{ T, ID, Error string }
+		if json.Unmarshal(b, &got) != nil || got.T != "played" || got.ID != "x1" || got.Error != c.want {
+			t.Errorf("%s %s: answered %s, want error %q", c.sound, c.volume, b, c.want)
+		}
+		if tried := c.want != "unknown"; tried != (played > 0) || tried != (w.held > 0) {
+			t.Errorf("%s %s: played %d samples, held awake %v", c.sound, c.volume, played, w.held)
 		}
 	}
 }

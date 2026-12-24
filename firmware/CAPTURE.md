@@ -147,3 +147,13 @@ Not measured: the bitrate with much motion, whether the Wi-Fi keeps up with it, 
     Each clip is high-passed at 100 Hz and raised up to 320 times instead.
   - Checked in Chrome: plays, and music in the room came through as clear notes. It also plays with sound on an iPad.
 - `agent/cmd/clipdump` writes any part of the buffer to stdout, for checks by hand.
+
+## Speaker
+`agent/speaker` plays a chirp, a chime or a harsh noise when the app asks (INTERFACES §6a). The sounds are made in
+code; there are no sound files.
+- The speaker is `/dev/dsp` opened for writing; it works while the microphone records. The calls come from
+  `libimp.so`.
+- Its amplifier has its own power pin, GPIO 63 (`SPEAK_POWER_GPIO_PIN` in `sdkencode`), high = on. The driver does
+  not switch it. The agent does, only while a sound plays. GPIO 60 is something else.
+- Volumes are peaks of 2500, 8000 and 20000 of 32767 at the driver's own gain. 2500 suits a room; the others have not
+  been heard yet.

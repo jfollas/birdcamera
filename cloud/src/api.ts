@@ -68,6 +68,10 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     if (method === "POST" && m) return snap(req, env, url, m.id);
   }
   {
+    const m = match("/v1/devices/:id/sound", p);
+    if (method === "POST" && m) return sound(req, env, m.id);
+  }
+  {
     const m = match("/v1/devices/:id/battery", p);
     if (method === "GET" && m) return battery(req, env, url, m.id);
   }
@@ -117,6 +121,18 @@ async function deviceWake(req: Request, env: Env, deviceId: string): Promise<Res
   return stub.fetch(
     new Request("https://hub/wake", { method: "POST", body: body || "{}", headers: { "content-type": "application/json" } })
   );
+}
+
+/** Play a sound on the camera's speaker. Answers when it is over. */
+async function sound(req: Request, env: Env, deviceId: string): Promise<Response> {
+  await accessUser(req, env);
+  if (!/^[\w-]{1,64}$/.test(deviceId)) throw new HttpError(400, "bad_device");
+  const b = (await req.json().catch(() => null)) as { sound?: unknown; volume?: unknown } | null;
+  if (!["chirp", "chime", "scare"].includes(b?.sound as string) || !["quiet", "medium", "loud"].includes(b?.volume as string)) {
+    throw new HttpError(400, "bad_sound");
+  }
+  const stub = env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId));
+  return stub.fetch("https://hub/sound", { method: "POST", body: JSON.stringify({ sound: b!.sound, volume: b!.volume }) });
 }
 
 /** Link status for a camera: connected now, last seen, queued wakes. */

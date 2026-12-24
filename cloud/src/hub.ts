@@ -4,6 +4,7 @@
 //   - the camera's Wi-Fi chip connects via GET /v1/chip/:id -> routed here as /chip. It stays
 //     connected while the camera sleeps, and powers the camera on when told to (firmware/SLEEP.md)
 //   - a client posts   POST /v1/devices/:id/wake      -> routed here as /wake
+//   - a client posts   POST /v1/devices/:id/sound     -> routed here as /sound, for the speaker
 //   - a client reads    GET /v1/devices/:id/link      -> routed here as /state
 //   - while awake and asked to, the camera opens GET /v1/live/push -> /push and sends video and sound
 //   - clients open     GET /v1/live/watch              -> /watch and get what the camera sends (§6a)
@@ -23,6 +24,8 @@ interface Wake {
 const QUEUE_PREFIX = "q:";
 const MAX_QUEUE = 20;
 const QUEUE_TTL_MS = 10 * 60 * 1000; // deliver a queued wake within 10 minutes or drop it
+
+const SOUND_WAIT_MS = 8_000; // the camera answers when the sound is over, in 3 s at most
 
 const CHIP = "chip"; // socket tag
 const CHIP_AUTH_MS = 15_000; // a chip socket that has not logged in by then is dropped
@@ -51,6 +54,8 @@ export class DeviceHub implements DurableObject {
   private sinceKey: ArrayBuffer[] = []; // the newest key frame and what followed, for new viewers
   private behind = new Map<WebSocket, { n: number; skip: boolean; hd: boolean }>();
 
+  private sounds = new Map<string, (error: string) => void>(); // waiting for the camera's answer
+
   constructor(private state: DurableObjectState, private env: Env) {}
 
   async fetch(req: Request): Promise<Response> {
@@ -68,6 +73,7 @@ export class DeviceHub implements DurableObject {
       return json({ ok: true });
     }
     if (p === "/wake") return this.wake(req);
+    if (p === "/sound") return this.sound(req);
     if (p === "/state") return this.state_();
     if (p === "/push") return this.push(req);
     if (p === "/watch") return this.watch(req);
@@ -298,6 +304,32 @@ export class DeviceHub implements DurableObject {
     return json({ deviceConnected: false, delivered: false, queued: true, waking, id: w.id });
   }
 
+  // Plays a sound now or not at all: later, nobody would expect it.
+  private async sound(req: Request): Promise<Response> {
+    const { sound, volume } = (await req.json()) as { sound: string; volume: string };
+    const id = crypto.randomUUID();
+    let sent = false;
+    for (const ws of this.live()) {
+      try {
+        ws.send(JSON.stringify({ t: "play", id, sound, volume }));
+        sent = true;
+      } catch {
+        // socket going away
+      }
+    }
+    if (!sent) return json({ error: "asleep" }, 409);
+    const error = await new Promise<string>((done) => {
+      const timer = setTimeout(() => done("no_answer"), SOUND_WAIT_MS); // also from an older program
+      this.sounds.set(id, (e) => {
+        clearTimeout(timer);
+        done(e);
+      });
+    });
+    this.sounds.delete(id);
+    if (!error) return json({ ok: true });
+    return json({ error }, error === "busy" ? 409 : error === "no_answer" ? 504 : 502);
+  }
+
   private async trim(): Promise<void> {
     const keys = [...(await this.state.storage.list({ prefix: QUEUE_PREFIX })).keys()];
     if (keys.length > MAX_QUEUE) await this.state.storage.delete(keys.slice(0, keys.length - MAX_QUEUE), LAZY);
@@ -334,7 +366,7 @@ export class DeviceHub implements DurableObject {
     if (tags.includes(VIEWER)) return this.viewerMessage(ws, message);
     await this.state.storage.put("lastSeen", Date.now(), LAZY);
     if (typeof message !== "string") return;
-    let m: { t?: string; fw?: unknown; uptimeS?: unknown };
+    let m: { t?: string; fw?: unknown; uptimeS?: unknown; id?: unknown; error?: unknown };
     try {
       m = JSON.parse(message);
     } catch {
@@ -343,6 +375,9 @@ export class DeviceHub implements DurableObject {
     if (m.t === "hello") {
       await this.state.storage.put("hello", { fw: String(m.fw ?? ""), uptimeS: Number(m.uptimeS ?? 0), at: Date.now() }, LAZY);
       await this.flush(ws); // in case a wake queued between accept() and hello
+    } else if (m.t === "played") {
+      const e = m.error;
+      this.sounds.get(String(m.id))?.(!e ? "" : e === "busy" || e === "unknown" ? e : "failed");
     } else if (m.t === "ping") {
       try {
         ws.send(JSON.stringify({ t: "pong" }));
